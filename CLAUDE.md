@@ -52,3 +52,10 @@ runs into shards of about equal run time, one shard for each CI job.
 
 Sharding is the first piece. Planned on the same recording layer: retries with
 flaky marking, a quarantine list, and coverage-based test selection.
+
+## Releases
+
+- Every `fix:` or `feat:` merge to `main` is tagged by the `release` job and
+  published to Hex by the `hex-publish` job, through a Hex workload identity
+  that names this repository, `ci.yml` and the `release` environment.
+- Nobody runs `rebar3 hex publish` by hand. The version comes from the tag.
