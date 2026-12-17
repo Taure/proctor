@@ -7,18 +7,28 @@ time in milliseconds, separated by spaces. It is plain text, sorted, and meant
 to be committed, so that every job of a commit splits by the same numbers.
 """.
 
+-include_lib("kernel/include/file.hrl").
+
 -export([load/1, save/2, append/4, known/2, merge/4]).
+
+-define(LIMIT, 1048576).
 
 -export_type([kind/0, timings/0]).
 
 -type kind() :: ct | eunit.
 -type timings() :: #{{kind(), proctor_plan:unit()} => non_neg_integer()}.
 
--doc "Loads a timings file. A missing file is an empty one.".
+-doc """
+Loads a timings file. A missing file is an empty one.
+
+Only a regular file of at most one mebibyte is read.
+""".
 -spec load(file:filename_all()) -> {ok, timings()} | {error, term()}.
 load(File) ->
-    case file:read_file(File) of
-        {ok, Content} -> parse(string:split(Content, "\n", all), #{});
+    case file:read_file_info(File) of
+        {ok, #file_info{type = regular, size = Size}} when Size =< ?LIMIT -> read(File);
+        {ok, #file_info{type = regular}} -> {error, too_large};
+        {ok, #file_info{}} -> {error, not_a_file};
         {error, enoent} -> {ok, #{}};
         {error, Reason} -> {error, Reason}
     end.
@@ -27,9 +37,11 @@ load(File) ->
 -spec save(file:filename_all(), timings()) -> ok | {error, term()}.
 save(File, Timings) ->
     Lines = [line(Kind, Unit, Millis) || {Kind, Unit} := Millis <- maps:iterator(Timings, ordered)],
+    Draft = [File, ".tmp"],
     maybe
         ok ?= filelib:ensure_dir(File),
-        file:write_file(File, Lines)
+        ok ?= file:write_file(Draft, Lines),
+        file:rename(Draft, File)
     end.
 
 -doc "Adds one measurement to the end of a timings file.".
@@ -46,7 +58,7 @@ known(Kind, Timings) ->
 -doc """
 Brings the timings of one kind up to date.
 
-Units of that kind that no longer exist are dropped, measured ones replace
+Units of that kind that are not in `Units` are dropped, measured ones replace
 what was there, and the other kind is left alone.
 """.
 -spec merge(kind(), [proctor_plan:unit()], #{proctor_plan:unit() => non_neg_integer()}, timings()) ->
@@ -63,13 +75,19 @@ merge(Kind, Units, Measured, Timings) ->
 line(Kind, Unit, Millis) ->
     unicode:characters_to_binary([atom_to_list(Kind), $\s, Unit, $\s, integer_to_list(Millis), $\n]).
 
+read(File) ->
+    case file:read_file(File) of
+        {ok, Content} -> parse(string:split(Content, "\n", all), #{});
+        {error, Reason} -> {error, Reason}
+    end.
+
 parse([], Timings) ->
     {ok, Timings};
 parse([Line | Lines], Timings) ->
     case entry(string:trim(Line, trailing, "\r")) of
         blank -> parse(Lines, Timings);
         {ok, Key, Millis} -> parse(Lines, Timings#{Key => Millis});
-        error -> {error, {invalid_line, Line}}
+        error -> {error, {invalid_line, binary:part(Line, 0, min(byte_size(Line), 80))}}
     end.
 
 entry(<<>>) ->
@@ -80,8 +98,9 @@ entry(Line) ->
         [Unit, Number] ?= string:split(Rest, " ", trailing),
         {ok, Found} ?= kind(Kind),
         {Millis, <<>>} ?= string:to_integer(Number),
-        true ?= Millis >= 0 andalso Unit =/= <<>>,
-        {ok, {Found, unicode:characters_to_list(Unit)}, Millis}
+        true ?= Millis >= 0,
+        [_ | _] = Name ?= unicode:characters_to_list(Unit),
+        {ok, {Found, Name}, Millis}
     else
         _ -> error
     end.

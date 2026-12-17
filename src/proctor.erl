@@ -3,8 +3,8 @@
 The rebar3 plugin entry point.
 
 Adds `rebar3 proctor ct` and `rebar3 proctor eunit`, which run one shard of
-the project's Common Test suites or EUnit modules. The planning itself is in `m:proctor_plan` and `m:proctor_timings`,
-which do not depend on rebar3.
+the project's Common Test suites or EUnit modules. The planning itself is in
+`m:proctor_plan` and `m:proctor_timings`, which do not depend on rebar3.
 """.
 
 -export([init/1]).

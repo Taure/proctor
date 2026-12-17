@@ -1,5 +1,5 @@
 {application, proctor, [
-    {description, "Splits Common Test runs across CI jobs by measured suite time"},
+    {description, "Splits Common Test and EUnit runs across CI jobs by measured run time"},
     {vsn, "git"},
     {registered, []},
     {applications, [kernel, stdlib, crypto]},

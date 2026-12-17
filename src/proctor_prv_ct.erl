@@ -3,6 +3,8 @@
 
 -export([init/1, do/1, format_error/1]).
 
+-define(SELECTORS, [spec, dir, suite, group, testcase]).
+
 -spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
 init(State) ->
     Ct = providers:get_provider(ct, rebar_state:providers(State)),
@@ -18,26 +20,23 @@ init(State) ->
         {desc,
             "Splits the Common Test suites into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 ct as well."},
-        {opts, [
-            {shard, undefined, "shard", string,
-                "The shard to run, as Index/Count, such as 2/4. Default: 1/1."},
-            {record, undefined, "record", boolean,
-                "Write the measured suite times to the timings file when the run passes."}
-            | providers:opts(Ct)
-        ]}
+        {opts, proctor_run:options("suite") ++ providers:opts(Ct)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
 -spec do(rebar_state:t()) -> {ok, rebar_state:t()} | {error, term()}.
 do(State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
-    Options = rebar_state:get(State, ct_opts, []),
+    Root = rebar_dir:root_dir(State),
     maybe
-        ok ?= refuse(spec, Args ++ Options),
-        ok ?= refuse(retry, Args),
-        {ok, Units} ?= units(listed(suite, Args, Options), listed(dir, Args, Options), State),
-        {ok, Run} ?= proctor_run:plan(ct, Units, State),
-        run(proctor_run:announce(Run), Run, State)
+        {ok, Options} ?= effective(Args, rebar_state:get(State, ct_opts, [])),
+        ok ?= refuse([spec, retry], Args),
+        ok ?= refuse([spec, group, testcase], Options),
+        {ok, Defaults} ?= found(proctor_files:suites(Root, defaults(State, Root))),
+        {ok, Units} ?=
+            units(listed(suite, Args, Options), listed(dir, Args, Options), Defaults, Root),
+        {ok, Run} ?= proctor_run:plan(ct, Units, scope(Args, Options), State),
+        run(proctor_run:announce(Run), Run, Options, State)
     end.
 
 -spec format_error(term()) -> iolist().
@@ -45,46 +44,84 @@ format_error(spec) ->
     "proctor cannot split a test spec. Use rebar3 ct for specs.";
 format_error(retry) ->
     "proctor does not take --retry. Use rebar3 ct --retry.";
+format_error(Key) when Key =:= group; Key =:= testcase ->
+    io_lib:format("proctor cannot split with ~ts in ct_opts. Give it on the command line.", [Key]);
+format_error(ct_opts) ->
+    "ct_opts in rebar.config must be a list.";
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
-run(skip, _Run, State) ->
+run(skip, _Run, _Options, State) ->
     {ok, State};
-run(run, #{chosen := Chosen, record := Record} = Run, State) ->
+run(run, #{chosen := Chosen, record := Record} = Run, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
-    Options = hooked(Record, Measured, without([suite, dir], rebar_state:get(State, ct_opts, []))),
     Narrowed = rebar_state:command_parsed_args(
-        rebar_state:set(State, ct_opts, Options),
+        rebar_state:set(State, ct_opts, hooked(Record, Measured, without([suite, dir], Options))),
         {[Suites | without([suite, dir], Args)], Rest}
     ),
-    case rebar_prv_common_test:do(Narrowed) of
-        {ok, _} = Passed when Record -> recorded(proctor_run:record(Run, Measured, State), Passed);
-        Result -> Result
+    maybe
+        {ok, _} = Passed ?= rebar_prv_common_test:do(Narrowed),
+        ok ?= complete(Run, State),
+        ok ?= proctor_run:record(Run, Measured, State),
+        Passed
     end.
 
-recorded(ok, Passed) -> Passed;
-recorded({error, _} = Error, _Passed) -> Error.
+complete(#{scope := named}, _State) ->
+    ok;
+complete(#{scope := all} = Run, State) ->
+    Dirs = [
+        filename:join(rebar_app_info:out_dir(App), "test")
+     || App <- rebar_state:project_apps(State)
+    ],
+    Extras = filename:join([rebar_dir:base_dir(State), "extras", "test"]),
+    proctor_run:complete(Run, proctor_files:built([Extras | Dirs])).
 
-refuse(Key, Options) ->
+effective(Args, Options) when is_list(Options) ->
+    case selected(Args) of
+        true -> {ok, without(?SELECTORS, Options)};
+        false -> {ok, Options}
+    end;
+effective(_Args, _Options) ->
+    {error, {?MODULE, ct_opts}}.
+
+scope(Args, Options) ->
+    case selected(Args) orelse selected(Options) of
+        true -> named;
+        false -> all
+    end.
+
+selected(Options) ->
+    [] =/= [Key || Key <- ?SELECTORS, proplists:is_defined(Key, Options)].
+
+refuse([], _Options) ->
+    ok;
+refuse([Key | Keys], Options) ->
     case proplists:get_value(Key, Options, false) of
-        false -> ok;
+        false -> refuse(Keys, Options);
         _ -> {error, {?MODULE, Key}}
     end.
 
-units(undefined, undefined, State) ->
-    Root = rebar_dir:root_dir(State),
-    {ok, proctor_files:suites(Root, defaults(State, Root))};
-units(undefined, Dirs, State) ->
-    Root = rebar_dir:root_dir(State),
-    {ok, proctor_files:suites(Root, [proctor_files:relative(Dir, Root) || Dir <- Dirs])};
-units(Suites, undefined, _State) ->
-    {ok, lists:usort(Suites)};
-units(Suites, [Dir], _State) ->
-    {ok, lists:usort([filename:join(Dir, Suite) || Suite <- Suites])};
-units(_Suites, _Dirs, _State) ->
+found({ok, Units}) -> {ok, Units};
+found({error, Reason}) -> {error, {proctor_run, Reason}}.
+
+units(undefined, undefined, Defaults, _Root) ->
+    {ok, Defaults};
+units(undefined, Dirs, _Defaults, Root) ->
+    found(proctor_files:suites(Root, [proctor_files:relative(Dir, Root) || Dir <- Dirs]));
+units(Suites, undefined, Defaults, Root) ->
+    {ok, lists:usort([resolved(proctor_files:relative(Suite, Root), Defaults) || Suite <- Suites])};
+units(Suites, [Dir], _Defaults, Root) ->
+    {ok, lists:usort([proctor_files:relative(filename:join(Dir, Suite), Root) || Suite <- Suites])};
+units(_Suites, _Dirs, _Defaults, _Root) ->
     {error, {?MODULE, dirs}}.
+
+resolved(Suite, Defaults) ->
+    case [Unit || Unit <- Defaults, filename:basename(Unit) =:= Suite] of
+        [Unit | _] -> Unit;
+        [] -> Suite
+    end.
 
 defaults(State, Root) ->
     Tests = [

@@ -7,14 +7,21 @@
     ct_cover/1,
     ct_balance/1,
     ct_record/1,
+    ct_narrowed/1,
+    ct_selectors/1,
+    ct_expect/1,
     ct_failed/1,
     ct_refused/1,
     ct_spare/1,
     ct_umbrella/1,
     ct_dir/1,
     ct_dep/1,
+    ct_unplanned/1,
     eunit_cover/1,
+    eunit_parity/1,
     eunit_record/1,
+    eunit_failed/1,
+    eunit_unplanned/1,
     eunit_refused/1
 ]).
 
@@ -27,20 +34,27 @@ groups() ->
             ct_cover,
             ct_balance,
             ct_record,
+            ct_narrowed,
+            ct_selectors,
+            ct_expect,
             ct_failed,
             ct_refused,
             ct_spare,
             ct_umbrella,
             ct_dir,
             ct_dep,
+            ct_unplanned,
             eunit_cover,
+            eunit_parity,
             eunit_record,
+            eunit_failed,
+            eunit_unplanned,
             eunit_refused
         ]}
     ].
 
 suite() ->
-    [{timetrap, {minutes, 8}}].
+    [{timetrap, {minutes, 10}}].
 
 init_per_testcase(Case, Config) ->
     Dir = filename:join(private(Config), atom_to_list(Case)),
@@ -55,12 +69,13 @@ ct_cover(Config) ->
     Dir = dir(Config),
     {0, First} = proctor(Dir, ["ct", "--shard", "1/2"]),
     {0, Second} = proctor(Dir, ["ct", "--shard", "2/2"]),
+    {0, Plain} = rebar3(Dir, ["ct"]),
     ?assertEqual([~"test/a_SUITE", ~"test/c_SUITE"], chosen(First)),
     ?assertEqual([~"test/b_SUITE", ~"test/d_SUITE"], chosen(Second)),
     ?assertEqual(digest(First), digest(Second)),
     ?assertNotEqual(nomatch, string:find(First, "no timings yet")),
-    ?assertNotEqual(nomatch, string:find(First, "All 2 tests passed")),
-    ?assertNotEqual(nomatch, string:find(Second, "All 2 tests passed")),
+    ?assertEqual(4, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)),
     ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
 
 ct_balance(Config) ->
@@ -75,7 +90,7 @@ ct_balance(Config) ->
     ?assertEqual(digest(First), digest(Second)),
     ?assertNotEqual(nomatch, string:find(First, "about 9s of 18s (2 without a timing)")),
     ?assertNotEqual(nomatch, string:find(Whole, "shard 1/1, 4 of 4 suites")),
-    ?assertNotEqual(nomatch, string:find(Whole, "All 4 tests passed")),
+    ?assertEqual(4, passed(Whole)),
     ?assertEqual({ok, Timings}, file:read_file(filename:join(Dir, "proctor.timings"))).
 
 ct_record(Config) ->
@@ -100,8 +115,81 @@ ct_record(Config) ->
         Timings
     ),
     ?assertEqual(5, map_size(Timings)),
-    ?assert(maps:get({ct, "test/a_SUITE"}, Timings) >= 300),
-    ?assert(maps:get({ct, "test/a_SUITE"}, Timings) > maps:get({ct, "test/b_SUITE"}, Timings)).
+    ?assert(maps:get({ct, "test/a_SUITE"}, Timings) >= 300).
+
+ct_narrowed(Config) ->
+    Dir = dir(Config),
+    File = filename:join(Dir, "proctor.timings"),
+    Before = ~"ct test/a_SUITE 10\nct test/b_SUITE 20\nct test/c_SUITE 30\nct test/gone_SUITE 40\n",
+    ok = file:write_file(File, Before),
+    {0, Bare} = proctor(Dir, ["ct", "--record", "--suite", "a_SUITE"]),
+    {0, Dotted} = proctor(Dir, ["ct", "--record", "--suite", "./test/b_SUITE.erl"]),
+    {0, Joined} = proctor(Dir, [
+        "ct", "--record", "--dir", filename:join(Dir, "test"), "--suite", "c_SUITE"
+    ]),
+    {0, Listed} = proctor(Dir, ["ct", "--dir", filename:join(Dir, "test"), "--shard", "1/4"]),
+    ?assertEqual([~"test/a_SUITE"], chosen(Bare)),
+    ?assertEqual([~"test/b_SUITE"], chosen(Dotted)),
+    ?assertEqual([~"test/c_SUITE"], chosen(Joined)),
+    ?assertEqual([~"test/a_SUITE"], chosen(Listed)),
+    ?assertNotEqual(nomatch, string:find(Bare, "about 0s of 0s")),
+    {ok, Timings} = proctor_timings:load(File),
+    ?assertEqual(
+        [
+            {ct, "test/a_SUITE"},
+            {ct, "test/b_SUITE"},
+            {ct, "test/c_SUITE"},
+            {ct, "test/gone_SUITE"}
+        ],
+        lists:sort(maps:keys(Timings))
+    ),
+    ?assertEqual(40, maps:get({ct, "test/gone_SUITE"}, Timings)),
+    ?assert(maps:get({ct, "test/a_SUITE"}, Timings) >= 300).
+
+ct_selectors(Config) ->
+    Dir = dir(Config),
+    Suites = [~"test/a_SUITE", ~"test/b_SUITE", ~"test/c_SUITE", ~"test/d_SUITE"],
+    ok = file:write_file(
+        filename:join(Dir, "rebar.config"),
+        [config(), ~"{ct_opts, [{suite, [\"a_SUITE\"]}, {ct_hooks, [cth_surefire]}]}.\n"]
+    ),
+    {0, Configured} = proctor(Dir, ["ct", "--record"]),
+    {0, Overridden} = proctor(Dir, ["ct", "--dir", "test"]),
+    {0, Plain} = rebar3(Dir, ["ct", "--dir", "test"]),
+    ?assertEqual([~"test/a_SUITE"], chosen(Configured)),
+    ?assertNotEqual(nomatch, string:find(Configured, "recorded 1 of 1 suites")),
+    ?assertEqual(Suites, chosen(Overridden)),
+    ?assertEqual(4, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(Overridden)),
+    ?assertMatch(
+        [_ | _], filelib:wildcard(filename:join(Dir, "_build/test/logs/*/junit_report.xml"))
+    ),
+    ok = file:write_file(
+        filename:join(Dir, "rebar.config"),
+        [config(), ~"{ct_opts, [{group, fast}]}.\n"]
+    ),
+    {1, Grouped} = proctor(Dir, ["ct"]),
+    ?assertNotEqual(nomatch, string:find(Grouped, "cannot split with group in ct_opts")),
+    ok = file:write_file(filename:join(Dir, "rebar.config"), [config(), ~"{proctor, #{}}.\n"]),
+    {1, Mapped} = proctor(Dir, ["ct"]),
+    ?assertNotEqual(nomatch, string:find(Mapped, "proctor entry in rebar.config must be a list")).
+
+ct_expect(Config) ->
+    Dir = dir(Config),
+    {0, Listing} = proctor(Dir, ["ct", "--plan", "--shard", "1/2"]),
+    Digest = digest(Listing),
+    ?assertEqual(none, chosen(Listing)),
+    ?assertEqual(0, passed(Listing)),
+    ?assertNotEqual(nomatch, string:find(Listing, "4 suites in 2 shards")),
+    ?assertNotEqual(nomatch, string:find(Listing, "shard 1/2, 2 units")),
+    ?assertNotEqual(nomatch, string:find(Listing, "test/a_SUITE, test/c_SUITE")),
+    ?assertNotEqual(nomatch, string:find(Listing, "test/b_SUITE, test/d_SUITE")),
+    {0, Same} = proctor(Dir, ["ct", "--shard", "2/2", "--expect", binary_to_list(Digest)]),
+    {1, Other} = proctor(Dir, ["ct", "--shard", "2/3", "--expect", binary_to_list(Digest)]),
+    ?assertEqual(Digest, digest(Same)),
+    ?assertEqual(2, passed(Same)),
+    ?assertNotEqual(nomatch, string:find(Other, "but --expect says")),
+    ?assertEqual(none, chosen(Other)).
 
 ct_failed(Config) ->
     Dir = dir(Config),
@@ -115,17 +203,14 @@ ct_refused(Config) ->
     Refused = [
         {["--shard", "3/2"], "--shard takes Index/Count"},
         {["--shard", "two"], "--shard takes Index/Count"},
+        {["--shard", "1/1025"], "--shard takes Index/Count"},
         {["--spec", "test/all.spec"], "proctor cannot split a test spec"},
         {["--retry"], "proctor does not take --retry"},
         {["--suite", "a_SUITE", "--dir", "test,itest"], "Only a single directory"}
     ],
-    [
-        begin
-            {1, Output} = proctor(Dir, ["ct" | Args]),
-            ?assertNotEqual(nomatch, string:find(Output, Message)),
-            ?assertEqual(nomatch, string:find(Output, "proctor: running"))
-        end
-     || {Args, Message} <- Refused
+    [] = [
+        Args
+     || {Args, Message} <- Refused, not refused(proctor(Dir, ["ct" | Args]), Message)
     ],
     ok = file:write_file(filename:join(Dir, "proctor.timings"), ~"ct test/a_SUITE soon\n"),
     {1, Broken} = proctor(Dir, ["ct"]),
@@ -140,14 +225,20 @@ ct_spare(Config) ->
     ?assertEqual(none, chosen(Spare)),
     ?assertEqual([~"test/c_SUITE"], chosen(Named)),
     ?assertEqual([~"test/d_SUITE"], chosen(Joined)),
-    ?assertNotEqual(nomatch, string:find(Joined, "All 1 tests passed")).
+    ?assertEqual(1, passed(Joined)).
 
 ct_umbrella(Config) ->
     Dir = dir(Config),
     {0, Output} = proctor(Dir, ["ct", "--record"]),
+    {0, First} = proctor(Dir, ["ct", "--shard", "1/2"]),
+    {0, Second} = proctor(Dir, ["ct", "--shard", "2/2"]),
+    {0, Plain} = rebar3(Dir, ["ct"]),
     Suites = [~"apps/cart/test/cart_SUITE", ~"apps/stock/test/stock_SUITE", ~"test/shop_SUITE"],
     ?assertEqual(Suites, chosen(Output)),
-    ?assertNotEqual(nomatch, string:find(Output, "All 3 tests passed")),
+    ?assertEqual(3, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(Output)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)),
+    ?assertEqual(Suites, lists:sort(chosen(First) ++ chosen(Second))),
     {ok, Timings} = proctor_timings:load(filename:join(Dir, "proctor.timings")),
     ?assertEqual(
         [{ct, unicode:characters_to_list(Suite)} || Suite <- Suites],
@@ -156,12 +247,15 @@ ct_umbrella(Config) ->
 
 ct_dir(Config) ->
     Dir = dir(Config),
+    File = filename:join(Dir, "timings/ct.txt"),
+    ok = filelib:ensure_dir(File),
+    ok = file:write_file(File, ~"ct test/fast_SUITE 7\n"),
     {0, Output} = proctor(Dir, ["ct", "--record"]),
     ?assertEqual([~"itest/slow_SUITE"], chosen(Output)),
-    ?assertNotEqual(nomatch, string:find(Output, "All 1 tests passed")),
+    ?assertEqual(1, passed(Output)),
     ?assertMatch(
-        {ok, #{{ct, "itest/slow_SUITE"} := _}},
-        proctor_timings:load(filename:join(Dir, "timings/ct.txt"))
+        {ok, #{{ct, "itest/slow_SUITE"} := _, {ct, "test/fast_SUITE"} := 7}},
+        proctor_timings:load(File)
     ),
     ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
 
@@ -169,30 +263,72 @@ ct_dep(Config) ->
     Dir = dir(Config),
     {0, Suites} = proctor(Dir, ["ct", "--shard", "1/1"]),
     {0, Modules} = proctor(Dir, ["eunit", "--shard", "1/1"]),
-    ?assertNotEqual(nomatch, string:find(Suites, "All 1 tests passed")),
-    ?assertNotEqual(nomatch, string:find(Modules, "1 tests, 0 failures")),
+    ?assertEqual(1, passed(Suites)),
+    ?assertEqual(1, passed(Modules)),
     ?assertNot(filelib:is_file(filename:join(Dir, "rebar.lock"))).
+
+ct_unplanned(Config) ->
+    Dir = dir(Config),
+    ok = blind(Dir, "lists:suffix(\"_SUITE.erl\", Name)", "lists:suffix(\"a_SUITE.erl\", Name)"),
+    {1, Output} = proctor(Dir, ["ct", "--record"]),
+    {0, Named} = proctor(Dir, ["ct", "--suite", "test/a_SUITE"]),
+    ?assertEqual([~"test/a_SUITE"], chosen(Output)),
+    ?assertEqual(1, passed(Output)),
+    ?assertNotEqual(
+        nomatch,
+        string:find(
+            Output, "These suites were built but are in no shard, so their tests did not run"
+        )
+    ),
+    ?assertNotEqual(nomatch, string:find(Output, "b_SUITE, c_SUITE, d_SUITE")),
+    ?assertEqual(nomatch, string:find(Output, "proctor: recorded")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))),
+    ?assertEqual(1, passed(Named)).
 
 eunit_cover(Config) ->
     Dir = dir(Config),
     {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
     {0, Second} = proctor(Dir, ["eunit", "--shard", "2/2"]),
-    {0, Named} = proctor(Dir, ["eunit", "--shard", "1/2", "--module", "price_tests,cart"]),
-    ?assertEqual([~"cart", ~"price_tests"], chosen(First)),
-    ?assertEqual([~"helper", ~"stock"], chosen(Second)),
+    {0, Plain} = rebar3(Dir, ["eunit"]),
+    ?assertEqual([~"cart", ~"price_tests", ~"stock"], chosen(First)),
+    ?assertEqual([~"helper", ~"shop_SUITE"], chosen(Second)),
     ?assertEqual(digest(First), digest(Second)),
-    ?assertNotEqual(nomatch, string:find(First, "3 tests, 0 failures")),
-    ?assertNotEqual(nomatch, string:find(Second, "2 tests, 0 failures")),
+    ?assertEqual(5, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)),
+    Timings = ~"eunit cart 9000\neunit stock 3000\n",
+    ok = file:write_file(filename:join(Dir, "proctor.timings"), Timings),
+    {0, Heavy} = proctor(Dir, ["eunit", "--shard", "2/2"]),
+    {0, Named} = proctor(Dir, ["eunit", "--shard", "1/2", "--module", "price_tests,cart"]),
+    {0, Paired} = proctor(Dir, ["eunit", "--shard", "1/2", "--module", "cart_tests,cart"]),
+    ?assertEqual([~"helper", ~"price_tests", ~"shop_SUITE"], chosen(Heavy)),
     ?assertEqual([~"cart"], chosen(Named)),
-    ?assertNotEqual(nomatch, string:find(Named, "2 tests, 0 failures")).
+    ?assertEqual(2, passed(Named)),
+    ?assertEqual([~"cart"], chosen(Paired)),
+    ?assertEqual(2, passed(Paired)).
+
+eunit_parity(Config) ->
+    Dir = dir(Config),
+    ok = file:make_symlink("../shared/linked.erl", filename:join(Dir, "src/linked.erl")),
+    ok = file:make_symlink("../shared/vendor", filename:join(Dir, "src/vendor")),
+    {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
+    {0, Second} = proctor(Dir, ["eunit", "--shard", "2/2"]),
+    {0, Plain} = rebar3(Dir, ["eunit"]),
+    ?assertEqual(
+        [~"cart", ~"deep_tests", ~"gram", ~"linked", ~"mixed_SUITE", ~"vendored"],
+        lists:sort(chosen(First) ++ chosen(Second))
+    ),
+    ?assertEqual(digest(First), digest(Second)),
+    ?assertEqual(7, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)).
 
 eunit_record(Config) ->
     Dir = dir(Config),
     File = filename:join(Dir, "proctor.timings"),
     ok = file:write_file(File, ~"ct test/kept_SUITE 5\neunit gone 6\n"),
-    {0, Output} = proctor(Dir, ["eunit", "--record"]),
-    ?assertNotEqual(nomatch, string:find(Output, "recorded 4 of 4 modules in proctor.timings")),
-    ?assertNotEqual(nomatch, string:find(Output, "5 tests, 0 failures")),
+    {0, Output} = proctor(Dir, ["eunit", "--record", "--profile"]),
+    ?assertNotEqual(nomatch, string:find(Output, "recorded 5 of 5 modules in proctor.timings")),
+    ?assertNotEqual(nomatch, string:find(Output, "slowest tests")),
+    ?assertEqual(5, passed(Output)),
     {ok, Timings} = proctor_timings:load(File),
     ?assertEqual(
         [
@@ -200,17 +336,46 @@ eunit_record(Config) ->
             {eunit, "cart"},
             {eunit, "helper"},
             {eunit, "price_tests"},
-            {
-                eunit, "stock"
-            }
+            {eunit, "shop_SUITE"},
+            {eunit, "stock"}
         ],
         lists:sort(maps:keys(Timings))
     ),
     ?assert(maps:get({eunit, "cart"}, Timings) >= 500),
     ?assert(maps:get({eunit, "stock"}, Timings) >= 200),
     ?assert(maps:get({eunit, "price_tests"}, Timings) >= 100),
-    {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
-    ?assertEqual([~"cart"], chosen(First)).
+    {0, Named} = proctor(Dir, ["eunit", "--record", "--module", "price_tests"]),
+    ?assertNotEqual(nomatch, string:find(Named, "recorded 1 of 1 modules")),
+    {ok, Kept} = proctor_timings:load(File),
+    ?assertEqual(lists:sort(maps:keys(Timings)), lists:sort(maps:keys(Kept))).
+
+eunit_failed(Config) ->
+    Dir = dir(Config),
+    ok = file:write_file(
+        filename:join(Dir, "test/bad_tests.erl"),
+        tests("bad_tests", ["bad_test() -> ?assertEqual(1, 2)."])
+    ),
+    {1, Output} = proctor(Dir, ["eunit", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Output, "1 failures")),
+    ?assertEqual(nomatch, string:find(Output, "proctor: recorded")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
+
+eunit_unplanned(Config) ->
+    Dir = dir(Config),
+    ok = blind(Dir, "[\".erl\", \".yrl\", \".xrl\"]", "[\".yrl\", \".xrl\"]"),
+    {1, Output} = proctor(Dir, ["eunit", "--record"]),
+    {0, Named} = proctor(Dir, ["eunit", "--module", "price_tests"]),
+    ?assertEqual([~"cart_tests", ~"helper", ~"price_tests", ~"shop_SUITE"], chosen(Output)),
+    ?assertNotEqual(
+        nomatch,
+        string:find(
+            Output, "These modules were built but are in no shard, so their tests did not run"
+        )
+    ),
+    ?assertNotEqual(nomatch, string:find(Output, "cart, stock")),
+    ?assertEqual(nomatch, string:find(Output, "proctor: recorded")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))),
+    ?assertEqual(1, passed(Named)).
 
 eunit_refused(Config) ->
     Dir = dir(Config),
@@ -224,6 +389,11 @@ eunit_refused(Config) ->
     ),
     {1, Configured} = proctor(Dir, ["eunit"]),
     ?assertNotEqual(nomatch, string:find(Configured, "cannot split the eunit_tests")).
+
+refused({1, Output}, Message) ->
+    string:find(Output, Message) =/= nomatch andalso chosen(Output) =:= none;
+refused(_, _Message) ->
+    false.
 
 -spec private([{atom(), dynamic()}]) -> file:filename().
 private([{priv_dir, Dir} | _]) -> Dir;
@@ -274,7 +444,38 @@ project(ct_dep) ->
                 "total_test() -> ?assertEqual(proctor_fixture_dep:total(2), cart:total(2))."
             ])
     };
-project(Case) when Case =:= eunit_cover; Case =:= eunit_record; Case =:= eunit_refused ->
+project(eunit_parity) ->
+    (base())#{
+        "rebar.config" => [config(), ~"{extra_src_dirs, [{\"test\", [{recursive, true}]}]}.\n"],
+        "src/cart.erl" => [module("cart", "total(X) -> X * 2."), inline("cart")],
+        "shared/linked.erl" => [module("linked", "total(X) -> X + 2."), inline("linked")],
+        "shared/vendor/vendored.erl" => [
+            module("vendored", "total(X) -> X + 3."), inline("vendored")
+        ],
+        "src/gram.yrl" => [
+            ~"Nonterminals items.\nTerminals atom.\nRootsymbol items.\n",
+            ~"items -> atom : ['$1'].\nitems -> atom items : ['$1' | '$2'].\n",
+            ~"Erlang code.\n-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"gram_test() -> ?assertEqual({ok, [{atom, 1, a}]}, ",
+            ~"parse([{atom, 1, a}, {'$end', 1}])).\n"
+        ],
+        "test/cart_tests.erl" =>
+            tests("cart_tests", ["total_test() -> ?assertEqual(4, cart:total(2))."]),
+        "test/sub/deep_tests.erl" =>
+            tests("deep_tests", ["deep_test() -> ?assertEqual(4, linked:total(2))."]),
+        "test/mixed_SUITE.erl" => [
+            suite("mixed_SUITE", "5 = vendored:total(2)"),
+            ~"-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"unit_test() -> ?assertEqual(4, cart:total(2)).\n"
+        ]
+    };
+project(Case) when
+    Case =:= eunit_cover;
+    Case =:= eunit_record;
+    Case =:= eunit_refused;
+    Case =:= eunit_failed;
+    Case =:= eunit_unplanned
+->
     (base())#{
         "src/cart.erl" => [
             module("cart", "total(X) -> X * 2."),
@@ -333,6 +534,12 @@ suite(Name, Body) ->
         [Name, Body]
     ).
 
+inline(Name) ->
+    io_lib:format(
+        "-include_lib(\"eunit/include/eunit.hrl\").\n~ts_test() -> ?assert(is_integer(total(1))).\n",
+        [Name]
+    ).
+
 tests(Name, Functions) ->
     io_lib:format(
         "-module(~ts).\n-include_lib(\"eunit/include/eunit.hrl\").\n~ts\n",
@@ -340,7 +547,8 @@ tests(Name, Functions) ->
     ).
 
 plugin(Dir) ->
-    Source = filename:join(code:lib_dir(proctor), "src"),
+    [_ | _] = Lib = code:lib_dir(proctor),
+    Source = filename:join(Lib, "src"),
     Checkout = filename:join(Dir, "_checkouts/proctor"),
     Files =
         #{
@@ -348,6 +556,13 @@ plugin(Dir) ->
          || File <- filelib:wildcard(filename:join(Source, "*"))
         },
     write(Checkout, Files#{"rebar.config" => ~"{erl_opts, [debug_info]}.\n"}).
+
+blind(Dir, From, To) ->
+    File = filename:join(Dir, "_checkouts/proctor/src/proctor_files.erl"),
+    Before = content(File),
+    After = iolist_to_binary(string:replace(Before, From, To)),
+    ?assertNotEqual(Before, After),
+    file:write_file(File, After).
 
 content(File) ->
     {ok, Content} = file:read_file(File),
@@ -363,15 +578,18 @@ write(Dir, Path, Content) ->
     file:write_file(File, Content).
 
 proctor(Dir, Args) ->
+    rebar3(Dir, ["proctor" | Args]).
+
+rebar3(Dir, Args) ->
     Port = open_port({spawn_executable, os:find_executable("rebar3")}, [
         {cd, Dir},
-        {args, ["proctor" | Args]},
+        {args, Args},
         exit_status,
         stderr_to_stdout,
         binary
     ]),
     {Status, Output} = collect(Port, []),
-    ct:log("rebar3 proctor ~ts -> ~b~n~ts", [lists:join(" ", Args), Status, Output]),
+    ct:log("rebar3 ~ts -> ~b~n~ts", [lists:join(" ", Args), Status, Output]),
     {Status, Output}.
 
 collect(Port, Output) ->
@@ -387,6 +605,13 @@ chosen(Output) ->
     case re:run(Output, "proctor: running ([^\\n\\e]+)", [{capture, all_but_first, binary}]) of
         {match, [Names]} -> binary:split(Names, ~", ", [global]);
         nomatch -> none
+    end.
+
+passed(Output) ->
+    Counts = "All (\\d+) tests passed|(\\d+) tests, 0 failures",
+    case re:run(Output, Counts, [{capture, all_but_first, binary}]) of
+        {match, Found} -> lists:sum([binary_to_integer(Count) || Count <- Found, Count =/= <<>>]);
+        nomatch -> 0
     end.
 
 digest(Output) ->

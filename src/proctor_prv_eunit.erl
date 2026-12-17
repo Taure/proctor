@@ -4,6 +4,7 @@
 -export([init/1, do/1, format_error/1]).
 
 -define(SELECTORS, [app, application, dir, file, suite, test, generator]).
+-define(PATTERN, "^(?!\\._).*\\.erl$").
 
 -spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
 init(State) ->
@@ -20,13 +21,7 @@ init(State) ->
         {desc,
             "Splits the EUnit modules into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 eunit as well."},
-        {opts, [
-            {shard, undefined, "shard", string,
-                "The shard to run, as Index/Count, such as 2/4. Default: 1/1."},
-            {record, undefined, "record", boolean,
-                "Write the measured module times to the timings file when the run passes."}
-            | providers:opts(EUnit)
-        ]}
+        {opts, proctor_run:options("module") ++ providers:opts(EUnit)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
@@ -36,8 +31,8 @@ do(State) ->
     maybe
         ok ?= refuse(?SELECTORS, Args),
         ok ?= configured(rebar_state:get(State, eunit_tests, [])),
-        {ok, Run} ?=
-            proctor_run:plan(eunit, units(proplists:get_value(module, Args), State), State),
+        {ok, Scope, Units} ?= units(proplists:get_value(module, Args), State),
+        {ok, Run} ?= proctor_run:plan(eunit, Units, Scope, State),
         run(proctor_run:announce(Run), Run, State)
     end.
 
@@ -58,13 +53,22 @@ run(run, #{chosen := Chosen, record := Record} = Run, State) ->
         rebar_state:set(State, eunit_opts, Options),
         {lists:keystore(module, 1, Args, Modules), Rest}
     ),
-    case rebar_prv_eunit:do(Narrowed) of
-        {ok, _} = Passed when Record -> recorded(proctor_run:record(Run, Measured, State), Passed);
-        Result -> Result
+    maybe
+        {ok, _} = Passed ?= rebar_prv_eunit:do(Narrowed),
+        ok ?= complete(Run, State),
+        ok ?= proctor_run:record(Run, Measured, State),
+        Passed
     end.
 
-recorded(ok, Passed) -> Passed;
-recorded({error, _} = Error, _Passed) -> Error.
+complete(#{scope := named}, _State) ->
+    ok;
+complete(#{scope := all} = Run, State) ->
+    Apps = rebar_state:project_apps(State),
+    Pattern = pattern(State),
+    Extras = filename:join([rebar_dir:base_dir(State), "extras", "test"]),
+    Matched = [{filename:join(rebar_app_info:out_dir(App), "test"), Pattern} || App <- Apps],
+    Compiled = [rebar_app_info:ebin_dir(App) || App <- Apps],
+    proctor_run:complete(Run, proctor_files:tested(Compiled, [{Extras, Pattern} | Matched])).
 
 refuse([], _Args) ->
     ok;
@@ -81,13 +85,26 @@ units(undefined, State) ->
     Root = rebar_dir:root_dir(State),
     Apps = rebar_state:project_apps(State),
     Sources = [
-        proctor_files:relative(filename:join(dir(App), Dir), Root)
+        {
+            proctor_files:relative(filename:join(dir(App), unicode:characters_to_list(Dir)), Root),
+            rebar_dir:recursive(rebar_app_info:opts(App), Dir)
+        }
      || App <- Apps, Dir <- rebar_dir:src_dirs(rebar_app_info:opts(App), ["src"])
     ],
     Tests = [proctor_files:relative(filename:join(dir(App), "test"), Root) || App <- Apps],
-    proctor_files:modules(Root, lists:usort(Sources), lists:usort(["test" | Tests]));
+    Found = proctor_files:modules(
+        Root, lists:usort(Sources), lists:usort(["test" | Tests]), pattern(State)
+    ),
+    case Found of
+        {ok, Units} -> {ok, all, Units};
+        {error, Reason} -> {error, {proctor_run, Reason}}
+    end;
 units(Modules, _State) ->
-    lists:usort(string:lexemes(Modules, ",")).
+    Named = lists:usort(string:lexemes(Modules, ",")),
+    {ok, named, Named -- [Module ++ "_tests" || Module <- Named]}.
+
+pattern(State) ->
+    rebar_state:get(State, eunit_test_regex, ?PATTERN).
 
 dir(App) ->
     unicode:characters_to_list(rebar_app_info:dir(App)).
@@ -99,7 +116,9 @@ reported(true, Measured, Args, Options) ->
     Plain =
         lists:keymember(report, 1, Options) orelse lists:member(verbose, Options) orelse
             proplists:get_value(verbose, Args, false),
-    case Plain of
-        true -> [Report | Options];
-        false -> [no_tty, {report, {eunit_progress, [colored]}}, Report | Options]
+    Profile = lists:member(profile, Options) orelse proplists:get_value(profile, Args, false),
+    case {Plain, Profile} of
+        {true, _} -> [Report | Options];
+        {false, true} -> [no_tty, {report, {eunit_progress, [colored, profile]}}, Report | Options];
+        {false, _} -> [no_tty, {report, {eunit_progress, [colored]}}, Report | Options]
     end.
