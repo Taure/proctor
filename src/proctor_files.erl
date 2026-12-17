@@ -19,7 +19,7 @@ suites(Root, Dirs) ->
              || {Dir, Recursive} <- Dirs,
                 File <- files(filename:join(Root, Dir), Recursive),
                 source(File),
-                lists:suffix("_SUITE.erl", basename(File))
+                lists:suffix("_SUITE.erl", leaf(File))
             ])}
     catch
         throw:{unreadable, _, _} = Reason -> {error, Reason}
@@ -172,18 +172,18 @@ test(Name) ->
 
 -spec module(file:filename_all()) -> string().
 module(Path) ->
-    text(filename:rootname(filename:basename(Path)), Path).
+    decoded(filename:rootname(filename:basename(Path)), Path).
 
--spec basename(file:filename_all()) -> string().
-basename(Path) ->
-    text(filename:basename(Path), Path).
+-spec leaf(file:filename_all()) -> string().
+leaf(Path) ->
+    decoded(filename:basename(Path), Path).
 
 -spec folder(file:filename_all()) -> string().
 folder(Path) ->
-    text(filename:dirname(Path), Path).
+    decoded(filename:dirname(Path), Path).
 
--spec text(file:filename_all(), file:filename_all()) -> string().
-text(Name, Path) ->
+-spec decoded(file:filename_all(), file:filename_all()) -> string().
+decoded(Name, Path) ->
     case unicode:characters_to_list(Name) of
         Text when is_list(Text) -> Text;
         _ -> throw({unreadable, Path, badarg})

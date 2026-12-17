@@ -41,6 +41,28 @@ planted_test() ->
     ?assertEqual({ok, #{{ct, "a"} => 1}}, proctor_timings:load(File)),
     ok = file:delete(File ++ ".tmp").
 
+exclusive_test() ->
+    File = file("exclusive"),
+    Draft = file("exclusive_draft"),
+    Victim = file("exclusive_victim"),
+    ok = file:write_file(Victim, ~"untouched"),
+    ok = file:make_symlink(Victim, Draft),
+    ?assertEqual({error, eexist}, proctor_timings:save(File, Draft, #{{ct, "a"} => 1})),
+    ?assertEqual({ok, ~"untouched"}, file:read_file(Victim)),
+    ?assertMatch({ok, _}, file:read_link(Draft)),
+    ?assertNot(filelib:is_file(File)),
+    ok = file:delete(Draft),
+    ok = file:write_file(Draft, ~"mine"),
+    ?assertEqual({error, eexist}, proctor_timings:save(File, Draft, #{{ct, "a"} => 1})),
+    ?assertEqual({ok, ~"mine"}, file:read_file(Draft)).
+
+discarded_test() ->
+    Dir = file("discarded_dir"),
+    Draft = file("discarded_draft"),
+    ok = filelib:ensure_path(Dir),
+    ?assertMatch({error, _}, proctor_timings:save(Dir, Draft, #{{ct, "a"} => 1})),
+    ?assertNot(filelib:is_file(Draft)).
+
 nested_test() ->
     File = filename:join([filename:dirname(file("nested")), "nested_dir", "deep", "timings"]),
     _ = file:del_dir_r(filename:dirname(filename:dirname(File))),
