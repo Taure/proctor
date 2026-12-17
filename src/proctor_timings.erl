@@ -21,11 +21,12 @@ to be committed, so that every job of a commit splits by the same numbers.
 -doc """
 Loads a timings file. A missing file is an empty one.
 
-Only a regular file of at most one mebibyte is read.
+Only a regular file of at most one mebibyte is read. A symbolic link is not
+followed.
 """.
 -spec load(file:filename_all()) -> {ok, timings()} | {error, term()}.
 load(File) ->
-    case file:read_file_info(File) of
+    case file:read_link_info(File) of
         {ok, #file_info{type = regular, size = Size}} when Size =< ?LIMIT -> read(File);
         {ok, #file_info{type = regular}} -> {error, too_large};
         {ok, #file_info{}} -> {error, not_a_file};
@@ -37,11 +38,15 @@ load(File) ->
 -spec save(file:filename_all(), timings()) -> ok | {error, term()}.
 save(File, Timings) ->
     Lines = [line(Kind, Unit, Millis) || {Kind, Unit} := Millis <- maps:iterator(Timings, ordered)],
-    Draft = [File, ".tmp"],
+    Draft = draft(File),
     maybe
         ok ?= filelib:ensure_dir(File),
-        ok ?= file:write_file(Draft, Lines),
-        file:rename(Draft, File)
+        ok ?= written(Draft, Lines),
+        ok ?= file:rename(Draft, File)
+    else
+        {error, _} = Error ->
+            _ = file:delete(Draft),
+            Error
     end.
 
 -doc "Adds one measurement to the end of a timings file.".
@@ -75,19 +80,34 @@ merge(Kind, Units, Measured, Timings) ->
 line(Kind, Unit, Millis) ->
     unicode:characters_to_binary([atom_to_list(Kind), $\s, Unit, $\s, integer_to_list(Millis), $\n]).
 
+draft(File) ->
+    lists:flatten(
+        io_lib:format("~ts.~ts.~b.tmp", [File, os:getpid(), erlang:unique_integer([positive])])
+    ).
+
+written(Draft, Lines) ->
+    case file:open(Draft, [write, exclusive, raw, binary]) of
+        {ok, Device} ->
+            Result = file:write(Device, Lines),
+            _ = file:close(Device),
+            Result;
+        {error, _} = Error ->
+            Error
+    end.
+
 read(File) ->
     case file:read_file(File) of
-        {ok, Content} -> parse(string:split(Content, "\n", all), #{});
+        {ok, Content} -> parse(string:split(Content, "\n", all), 1, #{});
         {error, Reason} -> {error, Reason}
     end.
 
-parse([], Timings) ->
+parse([], _Number, Timings) ->
     {ok, Timings};
-parse([Line | Lines], Timings) ->
+parse([Line | Lines], Number, Timings) ->
     case entry(string:trim(Line, trailing, "\r")) of
-        blank -> parse(Lines, Timings);
-        {ok, Key, Millis} -> parse(Lines, Timings#{Key => Millis});
-        error -> {error, {invalid_line, binary:part(Line, 0, min(byte_size(Line), 80))}}
+        blank -> parse(Lines, Number + 1, Timings);
+        {ok, Key, Millis} -> parse(Lines, Number + 1, Timings#{Key => Millis});
+        error -> {error, {invalid_line, Number}}
     end.
 
 entry(<<>>) ->

@@ -139,7 +139,7 @@ format_error({shard, Value}) ->
         [Value]
     );
 format_error({name, Unit}) ->
-    io_lib:format("Cannot run ~ts: rebar3 splits names on commas", [Unit]);
+    io_lib:format("Cannot run ~0tp: a name cannot hold a comma or a control character", [Unit]);
 format_error({timings, File, Reason}) ->
     io_lib:format("Cannot use the timings file ~ts: ~0tp", [File, Reason]);
 format_error(config) ->
@@ -175,7 +175,12 @@ shard(Value) ->
 
 delimited(Units) ->
     case
-        [Unit || Unit <- Units, string:lexemes([$a, $, | Unit] ++ ",a", ",") =/= ["a", Unit, "a"]]
+        [
+            Unit
+         || Unit <- Units,
+            string:lexemes([$a, $, | Unit] ++ ",a", ",") =/= ["a", Unit, "a"] orelse
+                [] =/= [Char || Char <- Unit, Char < $\s orelse Char =:= 127]
+        ]
     of
         [] -> ok;
         [Unit | _] -> {error, {?MODULE, {name, Unit}}}
@@ -200,7 +205,7 @@ listed([Units | Plan], Index, Count, Weights) ->
     listed(Plan, Index + 1, Count, Weights).
 
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
-planned(eunit, Units) -> Units ++ [Unit ++ "_tests" || Unit <- Units].
+planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).
 
 kept(#{scope := all, units := Units}) ->
     Units;

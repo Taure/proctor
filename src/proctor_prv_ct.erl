@@ -32,11 +32,10 @@ do(State) ->
         {ok, Options} ?= effective(Args, rebar_state:get(State, ct_opts, [])),
         ok ?= refuse([spec, retry], Args),
         ok ?= refuse([spec, group, testcase], Options),
-        {ok, Defaults} ?= found(proctor_files:suites(Root, defaults(State, Root))),
-        {ok, Units} ?=
-            units(listed(suite, Args, Options), listed(dir, Args, Options), Defaults, Root),
-        {ok, Run} ?= proctor_run:plan(ct, Units, scope(Args, Options), State),
-        run(proctor_run:announce(Run), Run, Options, State)
+        {ok, Scope, Units, Built} ?=
+            units(listed(suite, Args, Options), listed(dir, Args, Options), State, Root),
+        {ok, Run} ?= proctor_run:plan(ct, Units, Scope, State),
+        run(proctor_run:announce(Run), Run, Built, Options, State)
     end.
 
 -spec format_error(term()) -> iolist().
@@ -51,9 +50,9 @@ format_error(ct_opts) ->
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
-run(skip, _Run, _Options, State) ->
+run(skip, _Run, _Built, _Options, State) ->
     {ok, State};
-run(run, #{chosen := Chosen, record := Record} = Run, Options, State) ->
+run(run, #{chosen := Chosen, record := Record} = Run, Built, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
@@ -63,20 +62,10 @@ run(run, #{chosen := Chosen, record := Record} = Run, Options, State) ->
     ),
     maybe
         {ok, _} = Passed ?= rebar_prv_common_test:do(Narrowed),
-        ok ?= complete(Run, State),
+        ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
         ok ?= proctor_run:record(Run, Measured, State),
         Passed
     end.
-
-complete(#{scope := named}, _State) ->
-    ok;
-complete(#{scope := all} = Run, State) ->
-    Dirs = [
-        filename:join(rebar_app_info:out_dir(App), "test")
-     || App <- rebar_state:project_apps(State)
-    ],
-    Extras = filename:join([rebar_dir:base_dir(State), "extras", "test"]),
-    proctor_run:complete(Run, proctor_files:built([Extras | Dirs])).
 
 effective(Args, Options) when is_list(Options) ->
     case selected(Args) of
@@ -85,12 +74,6 @@ effective(Args, Options) when is_list(Options) ->
     end;
 effective(_Args, _Options) ->
     {error, {?MODULE, ct_opts}}.
-
-scope(Args, Options) ->
-    case selected(Args) orelse selected(Options) of
-        true -> named;
-        false -> all
-    end.
 
 selected(Options) ->
     [] =/= [Key || Key <- ?SELECTORS, proplists:is_defined(Key, Options)].
@@ -103,19 +86,47 @@ refuse([Key | Keys], Options) ->
         _ -> {error, {?MODULE, Key}}
     end.
 
-found({ok, Units}) -> {ok, Units};
-found({error, Reason}) -> {error, {proctor_run, Reason}}.
-
-units(undefined, undefined, Defaults, _Root) ->
-    {ok, Defaults};
-units(undefined, Dirs, _Defaults, Root) ->
-    found(proctor_files:suites(Root, [proctor_files:relative(Dir, Root) || Dir <- Dirs]));
-units(Suites, undefined, Defaults, Root) ->
-    {ok, lists:usort([resolved(proctor_files:relative(Suite, Root), Defaults) || Suite <- Suites])};
-units(Suites, [Dir], _Defaults, Root) ->
-    {ok, lists:usort([proctor_files:relative(filename:join(Dir, Suite), Root) || Suite <- Suites])};
-units(_Suites, _Dirs, _Defaults, _Root) ->
+units(undefined, undefined, State, Root) ->
+    found(all, defaults(State, Root), State, Root);
+units(undefined, Dirs, State, Root) ->
+    found(named, [proctor_files:relative(Dir, Root) || Dir <- Dirs], State, Root);
+units(Suites, undefined, State, Root) ->
+    maybe
+        {ok, all, Defaults, _} ?= units(undefined, undefined, State, Root),
+        Units = [resolved(proctor_files:relative(Suite, Root), Defaults) || Suite <- Suites],
+        {ok, named, lists:usort(Units), []}
+    end;
+units(Suites, [Dir], _State, Root) ->
+    Units = [proctor_files:relative(filename:join(Dir, Suite), Root) || Suite <- Suites],
+    {ok, named, lists:usort(Units), []};
+units(_Suites, _Dirs, _State, _Root) ->
     {error, {?MODULE, dirs}}.
+
+found(Scope, Dirs, State, Root) ->
+    Homes = homes(State, Root),
+    Places = [placed(Dir, Homes) || Dir <- Dirs],
+    case proctor_files:suites(Root, [{Dir, Recursive} || {Dir, Recursive, _} <- Places]) of
+        {ok, Units} -> {ok, Scope, Units, [Built || {_, _, Built} <- Places]};
+        {error, Reason} -> {error, {proctor_run, Reason}}
+    end.
+
+homes(State, Root) ->
+    Apps = [
+        {
+            proctor_files:relative(unicode:characters_to_list(rebar_app_info:dir(App)), Root),
+            rebar_app_info:opts(App),
+            rebar_app_info:out_dir(App)
+        }
+     || App <- rebar_state:project_apps(State)
+    ],
+    Apps ++ [{".", rebar_state:opts(State), filename:join(rebar_dir:base_dir(State), "extras")}].
+
+placed(Dir, [{Home, Opts, Built} | Homes]) ->
+    case proctor_files:inside(Dir, Home) of
+        {ok, "."} -> {Dir, false, Built};
+        {ok, Path} -> {Dir, rebar_dir:recursive(Opts, Path), filename:join(Built, Path)};
+        error -> placed(Dir, Homes)
+    end.
 
 resolved(Suite, Defaults) ->
     case [Unit || Unit <- Defaults, filename:basename(Unit) =:= Suite] of

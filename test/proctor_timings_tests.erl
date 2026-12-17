@@ -16,14 +16,30 @@ too_large_test() ->
 encoding_test() ->
     File = file("encoding"),
     ok = file:write_file(File, <<"ct test/", 255, 254, " 5\n">>),
-    ?assertEqual(
-        {error, {invalid_line, <<"ct test/", 255, 254, " 5">>}}, proctor_timings:load(File)
-    ).
+    ?assertEqual({error, {invalid_line, 1}}, proctor_timings:load(File)).
 
-shortened_test() ->
-    File = file("shortened"),
-    ok = file:write_file(File, binary:copy(~"x", 500)),
-    ?assertEqual({error, {invalid_line, binary:copy(~"x", 80)}}, proctor_timings:load(File)).
+numbered_test() ->
+    File = file("numbered"),
+    ok = file:write_file(File, ~"ct test/a_SUITE 1\n\nsecret token\nct test/b_SUITE 2\n"),
+    ?assertEqual({error, {invalid_line, 3}}, proctor_timings:load(File)).
+
+linked_test() ->
+    File = file("timings_link"),
+    Target = file("timings_link_target"),
+    ok = file:write_file(Target, ~"ct test/a_SUITE 1\n"),
+    ok = file:make_symlink(Target, File),
+    ?assertEqual({error, not_a_file}, proctor_timings:load(File)).
+
+planted_test() ->
+    File = file("planted"),
+    Victim = file("planted_victim"),
+    ok = file:write_file(Victim, ~"untouched"),
+    _ = file:delete(File ++ ".tmp"),
+    ok = file:make_symlink(Victim, File ++ ".tmp"),
+    ?assertEqual(ok, proctor_timings:save(File, #{{ct, "a"} => 1})),
+    ?assertEqual({ok, ~"untouched"}, file:read_file(Victim)),
+    ?assertEqual({ok, #{{ct, "a"} => 1}}, proctor_timings:load(File)),
+    ok = file:delete(File ++ ".tmp").
 
 nested_test() ->
     File = filename:join([filename:dirname(file("nested")), "nested_dir", "deep", "timings"]),
@@ -60,7 +76,7 @@ lenient_test() ->
 
 invalid_test_() ->
     [
-        ?_assertEqual({error, {invalid_line, Line}}, loaded(Line))
+        ?_assertEqual({error, {invalid_line, 1}}, loaded(Line))
      || Line <- [
             ~"prop a 1",
             ~"ct a",
