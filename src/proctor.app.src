@@ -1,0 +1,10 @@
+{application, proctor, [
+    {description, "Splits Common Test runs across CI jobs by measured suite time"},
+    {vsn, "git"},
+    {registered, []},
+    {applications, [kernel, stdlib, crypto]},
+    {env, []},
+    {modules, []},
+    {licenses, ["MIT"]},
+    {links, [{"GitHub", "https://github.com/Taure/proctor"}]}
+]}.

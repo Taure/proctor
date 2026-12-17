@@ -1,0 +1,53 @@
+-module(proctor_listener_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+group_test() ->
+    File = file("listener_group"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Inner = proctor_listener:handle_begin(group, module([1, 1], "cart_tests"), Started),
+    ok = timer:sleep(20),
+    Unfinished = proctor_listener:handle_end(group, module([1, 1], "cart_tests"), Inner),
+    ?assertEqual({ok, #{}}, proctor_timings:load(File)),
+    Ended = proctor_listener:handle_end(group, module([1], "cart"), Unfinished),
+    {ok, #{{eunit, "cart"} := Millis} = Timings} = proctor_timings:load(File),
+    ?assertEqual(1, map_size(Timings)),
+    ?assert(Millis >= 20),
+    ?assertEqual(state(File), Ended).
+
+single_test() ->
+    File = file("listener_single"),
+    Started = proctor_listener:handle_begin(test, module([2], "price_tests"), state(File)),
+    _ = proctor_listener:handle_end(test, module([2], "price_tests"), Started),
+    ?assertMatch({ok, #{{eunit, "price_tests"} := _}}, proctor_timings:load(File)).
+
+other_test() ->
+    File = file("listener_other"),
+    Data = [{id, [1]}, {desc, ~"file \"shop.app\""}],
+    Started = proctor_listener:handle_begin(group, Data, state(File)),
+    Unnamed = proctor_listener:handle_begin(test, [{id, [1, 1]}, {desc, undefined}], Started),
+    _ = proctor_listener:handle_end(group, Data, Unnamed),
+    ?assertEqual(state(File), Unnamed),
+    ?assertEqual({ok, #{}}, proctor_timings:load(File)).
+
+cancelled_test() ->
+    File = file("listener_cancelled"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Kept = proctor_listener:handle_cancel(test, [{id, [1, 1]}], Started),
+    ?assertEqual(Started, Kept),
+    Cancelled = proctor_listener:handle_cancel(group, module([1], "cart"), Kept),
+    ?assertEqual(state(File), Cancelled),
+    ?assertEqual({ok, #{}}, proctor_timings:load(File)),
+    ?assertEqual(ok, proctor_listener:terminate({ok, []}, Cancelled)).
+
+state(File) ->
+    #{file => File, current => none}.
+
+module(Id, Name) ->
+    [{id, Id}, {desc, unicode:characters_to_binary(["module '", Name, "'"])}].
+
+file(Name) ->
+    File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
+    ok = filelib:ensure_dir(File),
+    _ = file:delete(File),
+    File.
