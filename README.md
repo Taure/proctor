@@ -45,9 +45,15 @@ works, it is only less even.
 Both commands take the options of `rebar3 ct` and `rebar3 eunit`. With
 `--suite`, `--dir` or `--module` only what is named is split.
 
+`--plan` prints every shard and the plan id and runs nothing. `--expect ID`
+fails the job when its own plan id is another one.
+
 ### GitHub Actions
 
 ```yaml
+permissions:
+  contents: read
+
 jobs:
   ct:
     runs-on: ubuntu-latest
@@ -57,6 +63,8 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: erlef/setup-beam@v1
         with:
           version-file: .tool-versions
@@ -64,10 +72,33 @@ jobs:
       - run: rebar3 proctor ct --shard ${{ matrix.shard }}/4
 ```
 
+To have every job check that it runs the same plan, compute the id in one job
+and pass it on:
+
+```yaml
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.plan.outputs.id }}
+    steps:
+      # checkout and setup-beam as above
+      - id: plan
+        run: |
+          rebar3 proctor ct --shard 1/4 --plan | tee plan.txt
+          echo "id=$(grep -o 'proctor: plan [0-9a-f]*' plan.txt | cut -d' ' -f3)" >> "$GITHUB_OUTPUT"
+  ct:
+    needs: plan
+    # matrix as above
+      - run: rebar3 proctor ct --shard ${{ matrix.shard }}/4 --expect ${{ needs.plan.outputs.id }}
+```
+
 ## How it splits
 
 - A unit is a Common Test suite or an EUnit module. A module and its `_tests`
   module are one unit.
+- Units are found the way `rebar3 ct` and `rebar3 eunit` find them. After a
+  passing run proctor compares the plan with what was compiled. A suite, or a
+  module with EUnit tests, that is in no shard fails the job.
 - Units are sorted by recorded time, longest first. Each one goes to the shard
   that is lightest so far.
 - A unit without a timing counts as the median of the others.
@@ -86,32 +117,45 @@ eunit cart 310
 
 - `--record` writes only when the run passed.
 - `--record` with `--shard` updates the units of that shard and keeps the rest.
-- Units that no longer exist are dropped on the next `--record`.
+- Units that no longer exist are dropped on the next `--record` of the whole
+  project. A run narrowed with `--suite`, `--dir`, `--group`, `--case`,
+  `--module` or by `ct_opts` only updates what it ran.
+- Suite names are stored relative to the project root, however they were given.
 - Old timings make the shards less even. They never drop or repeat a test.
 - Set another path with `{proctor, [{timings, "ci/timings"}]}.` in `rebar.config`.
 
 Keep the file in the repository. If jobs of one run read different timings,
 for example from a cache that changed between them, they compute different
-plans and a suite can be skipped. Compare the `plan` id in the job logs when
-in doubt.
+plans and a suite can be skipped. The same happens when the shard count in
+the matrix is not the same in every job. `--expect` turns both into a failed
+job.
 
 ## Limits
 
 - The smallest piece is a whole suite or module. One suite that takes half of
   the total time caps what sharding can do.
-- Test specs, `--retry` and `eunit_tests` in `rebar.config` are refused. The
-  EUnit command takes `--module` but not `--app`, `--dir`, `--file`,
-  `--suite`, `--test` or `--generator`.
+- Test specs, `--retry`, `group` or `testcase` in `ct_opts`, and
+  `eunit_tests` in `rebar.config` are refused. The EUnit command takes
+  `--module` but not `--app`, `--dir`, `--file`, `--suite`, `--test` or
+  `--generator`.
 - Suites are found in the `test` directory of each app and of the project
   root, not in directories below them. This is what `rebar3 ct` does.
-- EUnit time is measured for each module as a whole. A module that ends up
-  with no tests still counts as a unit.
+- EUnit time is measured for each module as a whole. A module without tests
+  still counts as a unit, and so does every `_SUITE` module, because
+  `rebar3 eunit` looks for tests in those as well.
+- At most 1024 shards.
 
 ## Without rebar3
 
 `proctor_plan` and `proctor_timings` do the planning and do not depend on
-rebar3. `proctor_cth` is a Common Test hook and `proctor_listener` is an EUnit
-listener; both write the timings format.
+rebar3.
+
+`proctor_cth` is a Common Test hook and `proctor_listener` is an EUnit
+listener. Each appends one line for every finished suite or module to a
+measurement file of your choice. The lines have the timings format, with the
+module name as the unit (`ct lobby_SUITE 8412`). Do not point them at the
+committed timings file: map the names to your units and write the result with
+`proctor_timings:merge/4` and `proctor_timings:save/2`.
 
 ```erlang
 {ok, Timings} = proctor_timings:load("proctor.timings"),

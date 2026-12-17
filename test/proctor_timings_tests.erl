@@ -5,8 +5,37 @@
 missing_test() ->
     ?assertEqual({ok, #{}}, proctor_timings:load(file("missing"))).
 
-unreadable_test() ->
-    ?assertMatch({error, eisdir}, proctor_timings:load(filename:dirname(file("dir")))).
+not_a_file_test() ->
+    ?assertEqual({error, not_a_file}, proctor_timings:load(filename:dirname(file("dir")))).
+
+too_large_test() ->
+    File = file("too_large"),
+    ok = file:write_file(File, lists:duplicate(70000, ~"ct test/a_SUITE 1\n")),
+    ?assertEqual({error, too_large}, proctor_timings:load(File)).
+
+encoding_test() ->
+    File = file("encoding"),
+    ok = file:write_file(File, <<"ct test/", 255, 254, " 5\n">>),
+    ?assertEqual(
+        {error, {invalid_line, <<"ct test/", 255, 254, " 5">>}}, proctor_timings:load(File)
+    ).
+
+shortened_test() ->
+    File = file("shortened"),
+    ok = file:write_file(File, binary:copy(~"x", 500)),
+    ?assertEqual({error, {invalid_line, binary:copy(~"x", 80)}}, proctor_timings:load(File)).
+
+nested_test() ->
+    File = filename:join([filename:dirname(file("nested")), "nested_dir", "deep", "timings"]),
+    _ = file:del_dir_r(filename:dirname(filename:dirname(File))),
+    ?assertEqual(ok, proctor_timings:save(File, #{{ct, "a"} => 1})),
+    ?assertEqual({ok, #{{ct, "a"} => 1}}, proctor_timings:load(File)),
+    ?assertEqual({ok, ["timings"]}, file:list_dir(filename:dirname(File))).
+
+unwritable_test() ->
+    File = filename:join(file("unwritable_blocker"), "timings"),
+    ok = file:write_file(filename:dirname(File), ~""),
+    ?assertMatch({error, _}, proctor_timings:save(File, #{{ct, "a"} => 1})).
 
 round_trip_test() ->
     File = file("round_trip"),
@@ -72,4 +101,5 @@ merge_test() ->
 file(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
     ok = filelib:ensure_dir(File),
+    _ = file:delete(File),
     File.

@@ -1,58 +1,83 @@
 -module(proctor_run).
 -moduledoc false.
 
--export([plan/3, announce/1, measured/2, record/3, format_error/1]).
+-export([options/1, plan/4, announce/1, measured/2, complete/2, record/3, format_error/1]).
 
--export_type([run/0]).
+-export_type([run/0, scope/0]).
 
 -define(TIMINGS, "proctor.timings").
 
+-type scope() :: all | named.
+
 -type run() :: #{
     kind := proctor_timings:kind(),
+    scope := scope(),
     index := pos_integer(),
     count := pos_integer(),
     units := [proctor_plan:unit()],
+    plan := proctor_plan:plan(),
     chosen := [proctor_plan:unit()],
     weights := proctor_plan:weights(),
     timed := non_neg_integer(),
     digest := string(),
     file := file:filename(),
     timings := proctor_timings:timings(),
+    listing := boolean(),
     record := boolean()
 }.
 
--spec plan(proctor_timings:kind(), [proctor_plan:unit()], rebar_state:t()) ->
+-spec options(string()) -> [tuple()].
+options(Noun) ->
+    [
+        {shard, undefined, "shard", string,
+            "The shard to run, as Index/Count, such as 2/4. Default: 1/1."},
+        {record, undefined, "record", boolean,
+            "Write the measured " ++ Noun ++ " times to the timings file when the run passes."},
+        {plan, undefined, "plan", boolean, "Print every shard and the plan id, and run nothing."},
+        {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
+    ].
+
+-spec plan(proctor_timings:kind(), [proctor_plan:unit()], scope(), rebar_state:t()) ->
     {ok, run()} | {error, {module(), term()}}.
-plan(Kind, Units, State) ->
+plan(Kind, Units, Scope, State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
-    File = proplists:get_value(timings, rebar_state:get(State, proctor, []), ?TIMINGS),
     maybe
+        {ok, File} ?= configured(rebar_state:get(State, proctor, [])),
         {ok, {Index, Count}} ?= shard(proplists:get_value(shard, Args, "1/1")),
-        ok ?= commas(Units),
-        {ok, Timings} ?= proctor_timings:load(filename:join(rebar_dir:root_dir(State), File)),
+        ok ?= delimited(Units),
+        {ok, Timings} ?= loaded(File, State),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
         Weights = proctor_plan:weights(Units, Known),
         Plan = proctor_plan:split(Weights, Count),
+        Digest = proctor_plan:digest(Plan),
+        ok ?= expected(proplists:get_value(expect, Args), Digest),
         {ok, #{
             kind => Kind,
+            scope => Scope,
             index => Index,
             count => Count,
             units => Units,
+            plan => Plan,
             chosen => lists:nth(Index, Plan),
             weights => Weights,
             timed => map_size(Known),
-            digest => proctor_plan:digest(Plan),
+            digest => Digest,
             file => File,
             timings => Timings,
+            listing => proplists:get_value(plan, Args, false) =:= true,
             record => proplists:get_value(record, Args, false) =:= true
         }}
-    else
-        {error, {shard, _} = Reason} -> {error, {?MODULE, Reason}};
-        {error, {comma, _} = Reason} -> {error, {?MODULE, Reason}};
-        {error, Reason} -> {error, {?MODULE, {timings, File, Reason}}}
     end.
 
 -spec announce(run()) -> run | skip.
+announce(#{listing := true, plan := Plan, count := Count} = Run) ->
+    #{kind := Kind, units := Units, weights := Weights, digest := Digest} = Run,
+    rebar_api:info("proctor: ~b ~ts in ~b shards, ~ts", [
+        length(Units), noun(Kind), Count, estimate(Units, Run)
+    ]),
+    listed(Plan, 1, Count, Weights),
+    rebar_api:info("proctor: plan ~ts", [Digest]),
+    skip;
 announce(#{units := [], kind := Kind}) ->
     rebar_api:info("proctor: no ~ts found", [noun(Kind)]),
     skip;
@@ -62,7 +87,7 @@ announce(#{chosen := [], index := Index, count := Count, kind := Kind}) ->
 announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = Run) ->
     #{kind := Kind, digest := Digest} = Run,
     rebar_api:info("proctor: shard ~b/~b, ~b of ~b ~ts, ~ts, plan ~ts", [
-        Index, Count, length(Chosen), length(Units), noun(Kind), estimate(Run), Digest
+        Index, Count, length(Chosen), length(Units), noun(Kind), estimate(Chosen, Run), Digest
     ]),
     rebar_api:info("proctor: running ~ts", [lists:join(", ", Chosen)]),
     run.
@@ -74,8 +99,20 @@ measured(Kind, State) ->
     _ = file:delete(File),
     File.
 
+-spec complete(run(), {ok, [string()]} | {error, proctor_files:unreadable()}) ->
+    ok | {error, {module(), term()}}.
+complete(#{kind := Kind, units := Units}, {ok, Found}) ->
+    case Found -- planned(Kind, Units) of
+        [] -> ok;
+        Missed -> {error, {?MODULE, {unplanned, Kind, Missed}}}
+    end;
+complete(_Run, {error, Reason}) ->
+    {error, {?MODULE, Reason}}.
+
 -spec record(run(), file:filename(), rebar_state:t()) -> ok | {error, {module(), term()}}.
-record(#{kind := Kind, units := Units, chosen := Chosen, file := File} = Run, Measured, State) ->
+record(#{record := false}, _Measured, _State) ->
+    ok;
+record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) ->
     #{timings := Timings} = Run,
     maybe
         {ok, Found} ?= proctor_timings:load(Measured),
@@ -85,7 +122,7 @@ record(#{kind := Kind, units := Units, chosen := Chosen, file := File} = Run, Me
                 Unit => maps:get(named(Kind, Unit), Names)
              || Unit <- Chosen, is_map_key(named(Kind, Unit), Names)
             },
-        Merged = proctor_timings:merge(Kind, Units, Taken, Timings),
+        Merged = proctor_timings:merge(Kind, kept(Run), Taken, Timings),
         ok ?= proctor_timings:save(filename:join(rebar_dir:root_dir(State), File), Merged),
         rebar_api:info("proctor: recorded ~b of ~b ~ts in ~ts", [
             map_size(Taken), length(Chosen), noun(Kind), File
@@ -96,29 +133,83 @@ record(#{kind := Kind, units := Units, chosen := Chosen, file := File} = Run, Me
 
 -spec format_error(term()) -> iolist().
 format_error({shard, Value}) ->
-    io_lib:format("--shard takes Index/Count with Index from 1 to Count, such as 2/4. Got ~ts", [
-        Value
-    ]);
-format_error({comma, Unit}) ->
+    io_lib:format(
+        "--shard takes Index/Count with Index from 1 to Count and Count up to 1024, "
+        "such as 2/4. Got ~ts",
+        [Value]
+    );
+format_error({name, Unit}) ->
     io_lib:format("Cannot run ~ts: rebar3 splits names on commas", [Unit]);
 format_error({timings, File, Reason}) ->
-    io_lib:format("Cannot use the timings file ~ts: ~0tp", [File, Reason]).
+    io_lib:format("Cannot use the timings file ~ts: ~0tp", [File, Reason]);
+format_error(config) ->
+    "The proctor entry in rebar.config must be a list such as [{timings, \"proctor.timings\"}].";
+format_error({expect, Expected, Digest}) ->
+    io_lib:format(
+        "The plan is ~ts but --expect says ~ts. This job sees other suites, modules, "
+        "timings or shard count than the job that made the plan.",
+        [Digest, Expected]
+    );
+format_error({unplanned, Kind, Missed}) ->
+    io_lib:format(
+        "These ~ts were built but are in no shard, so their tests did not run: ~ts. "
+        "Please report this at https://github.com/Taure/proctor/issues",
+        [noun(Kind), lists:join(", ", Missed)]
+    );
+format_error({unreadable, Dir, Reason}) ->
+    io_lib:format("Cannot read ~ts: ~0tp", [Dir, Reason]).
+
+configured(Config) when is_list(Config) ->
+    case proplists:get_value(timings, Config, ?TIMINGS) of
+        [Char | _] = File when is_integer(Char) -> {ok, File};
+        _ -> {error, {?MODULE, config}}
+    end;
+configured(_) ->
+    {error, {?MODULE, config}}.
 
 shard(Value) ->
     case proctor_plan:shard(Value) of
         {ok, Shard} -> {ok, Shard};
-        error -> {error, {shard, Value}}
+        error -> {error, {?MODULE, {shard, Value}}}
     end.
 
-commas(Units) ->
-    case [Unit || Unit <- Units, lists:member($,, Unit)] of
+delimited(Units) ->
+    case
+        [Unit || Unit <- Units, string:lexemes([$a, $, | Unit] ++ ",a", ",") =/= ["a", Unit, "a"]]
+    of
         [] -> ok;
-        [Unit | _] -> {error, {comma, Unit}}
+        [Unit | _] -> {error, {?MODULE, {name, Unit}}}
     end.
 
-estimate(#{timed := 0}) ->
+loaded(File, State) ->
+    case proctor_timings:load(filename:join(rebar_dir:root_dir(State), File)) of
+        {ok, Timings} -> {ok, Timings};
+        {error, Reason} -> {error, {?MODULE, {timings, File, Reason}}}
+    end.
+
+expected(undefined, _Digest) -> ok;
+expected(Digest, Digest) -> ok;
+expected(Expected, Digest) -> {error, {?MODULE, {expect, Expected, Digest}}}.
+
+listed([], _Index, _Count, _Weights) ->
+    ok;
+listed([Units | Plan], Index, Count, Weights) ->
+    rebar_api:info("proctor: shard ~b/~b, ~b units, ~ts: ~ts", [
+        Index, Count, length(Units), span(total(Units, Weights)), lists:join(", ", Units)
+    ]),
+    listed(Plan, Index + 1, Count, Weights).
+
+planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
+planned(eunit, Units) -> Units ++ [Unit ++ "_tests" || Unit <- Units].
+
+kept(#{scope := all, units := Units}) ->
+    Units;
+kept(#{scope := named, units := Units, kind := Kind, timings := Timings}) ->
+    Units ++ maps:keys(proctor_timings:known(Kind, Timings)).
+
+estimate(_Units, #{timed := 0}) ->
     "no timings yet";
-estimate(#{units := Units, chosen := Chosen, weights := Weights, timed := Timed}) ->
+estimate(Chosen, #{units := Units, weights := Weights, timed := Timed}) ->
     io_lib:format("about ~ts of ~ts~ts", [
         span(total(Chosen, Weights)), span(total(Units, Weights)), untimed(length(Units) - Timed)
     ]).

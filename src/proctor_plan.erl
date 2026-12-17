@@ -40,12 +40,12 @@ split(Weights, Count) when is_integer(Count), Count > 0 ->
     Shards = place(Heaviest, [{0, Index, []} || Index <- lists:seq(1, Count)]),
     [lists:sort(Units) || {_, _, Units} <- lists:keysort(2, Shards)].
 
--doc "Parses a shard given as `Index/Count`, such as `2/4`.".
+-doc "Parses a shard given as `Index/Count`, such as `2/4`. The count is at most 1024.".
 -spec shard(string()) -> {ok, {pos_integer(), pos_integer()}} | error.
 shard(Text) ->
     case [string:to_integer(Part) || Part <- string:split(Text, "/", all)] of
         [{Index, []}, {Count, []}] when
-            is_integer(Index), is_integer(Count), Index >= 1, Index =< Count
+            is_integer(Index), is_integer(Count), Index >= 1, Index =< Count, Count =< 1024
         ->
             {ok, {Index, Count}};
         _ ->
@@ -60,11 +60,9 @@ Jobs that print the same digest ran shards of the same plan.
 -spec digest(plan()) -> string().
 digest(Plan) ->
     Lines = [[lists:join(",", Units), "\n"] || Units <- Plan],
-    Hash = crypto:hash(sha256, encoded(unicode:characters_to_binary(Lines))),
+    <<Text/binary>> = unicode:characters_to_binary(Lines),
+    Hash = crypto:hash(sha256, Text),
     binary_to_list(binary:encode_hex(binary:part(Hash, 0, 4), lowercase)).
-
--spec encoded(binary() | tuple()) -> binary().
-encoded(Text) when is_binary(Text) -> Text.
 
 -type shard() :: {non_neg_integer(), pos_integer(), [unit()]}.
 -spec place([{neg_integer(), unit()}], [shard()]) -> [shard()].

@@ -9,7 +9,8 @@ runs into shards of about equal run time, one shard for each CI job.
   rebar3 calls belong here; other build tools use these two modules.
 - `proctor_cth`, `proctor_listener`: measure suites and EUnit modules while
   they run. They write the timings line format through `proctor_timings`.
-- `proctor_files`: finds suites and modules on disk.
+- `proctor_files`: finds suites and modules on disk, and lists what was
+  compiled for the check after a run.
 - `proctor`, `proctor_prv_ct`, `proctor_prv_eunit`, `proctor_run`: the rebar3
   side. They narrow the run with `--suite` or `--module` and hand over to
   rebar3's own `ct` and `eunit` providers.
@@ -18,6 +19,14 @@ runs into shards of about equal run time, one shard for each CI job.
 
 - Every unit must land in exactly one shard. A change to the plan, to unit
   discovery or to the timings format needs a test that shows this still holds.
+- Discovery follows rebar3, not our own idea of a project. `rebar3 proctor ct`
+  and `rebar3 proctor eunit` over all shards must run what plain `rebar3 ct`
+  and `rebar3 eunit` run. `proctor_SUITE` compares the counts; keep doing that
+  for every new project shape.
+- The check after a run (`proctor_run:complete/2`) is the safety net for gaps
+  in discovery. It fails the job; it never widens the plan.
+- Command-line selectors replace the ones in `ct_opts`, as in rebar3.
+- A narrowed run never removes timings of units it did not run.
 - The plan must be a function of unit names and the timings file only. Nothing
   machine-specific (absolute paths, directory order, time) may reach it.
 - Stale or missing timings may make shards uneven. They must never drop or
@@ -31,9 +40,13 @@ runs into shards of about equal run time, one shard for each CI job.
 - `rebar3 eunit` covers the pure modules.
 - `rebar3 ct` runs `proctor_SUITE`, which generates small projects and drives
   a real `rebar3` on them. It needs `rebar3` on `PATH` and takes about a
-  minute.
-- eqWAlizer cannot see rebar3's types, so `elp eqwalize-all` reports errors in
-  the rebar3-facing modules. CI does not gate on it.
+  minute. Do not assert on measured times beyond a lower bound: write the
+  timings file by hand when a case needs a given split.
+- `elp eqwalize-all` reports errors and exits 0. Some are in the rebar3-facing
+  modules, whose types eqWAlizer cannot see. Others are stdlib calls such as
+  `lists:usort/1` that the local elp build types as `term()` on OTP 29. Real
+  ones hide among them, so read the list after touching the pure modules. CI
+  does not gate on it.
 
 ## Roadmap
 

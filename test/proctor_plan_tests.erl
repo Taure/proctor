@@ -11,6 +11,9 @@ weights_median_test() ->
     Timings = #{"a" => 10, "b" => 20, "c" => 900},
     ?assertMatch(#{"new" := 20}, proctor_plan:weights(["a", "b", "c", "new"], Timings)).
 
+weights_even_test() ->
+    ?assertMatch(#{"new" := 10}, proctor_plan:weights(["a", "b", "new"], #{"a" => 10, "b" => 20})).
+
 weights_gone_test() ->
     Timings = #{"a" => 10, "gone" => 900},
     ?assertEqual(#{"a" => 10, "new" => 10}, proctor_plan:weights(["a", "new"], Timings)).
@@ -59,6 +62,9 @@ shard_test_() ->
         ?_assertEqual({ok, {2, 4}}, proctor_plan:shard("2/4")),
         ?_assertEqual({ok, {1, 1}}, proctor_plan:shard("1/1")),
         ?_assertEqual({ok, {12, 12}}, proctor_plan:shard("12/12")),
+        ?_assertEqual({ok, {1, 1024}}, proctor_plan:shard("1/1024")),
+        ?_assertEqual(error, proctor_plan:shard("1/1025")),
+        ?_assertEqual(error, proctor_plan:shard("1/50000000")),
         ?_assertEqual(error, proctor_plan:shard("0/4")),
         ?_assertEqual(error, proctor_plan:shard("5/4")),
         ?_assertEqual(error, proctor_plan:shard("-1/4")),

@@ -2,6 +2,8 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+-define(PATTERN, "^(?!\\._).*\\.erl$").
+
 suites_test() ->
     Root = tree("suites", [
         "test/b_SUITE.erl",
@@ -13,32 +15,82 @@ suites_test() ->
         "apps/shop/test/e_SUITE.hrl"
     ]),
     ?assertEqual(
-        ["apps/shop/test/e_SUITE", "test/a_SUITE", "test/b_SUITE"],
-        proctor_files:suites(Root, ["test", "apps/shop/test", "missing"])
+        {ok, ["apps/shop/test/e_SUITE", "test/a_SUITE", "test/b_SUITE"]},
+        proctor_files:suites(Root, ["test", "apps/shop/test", "missing", "test/helper.erl"])
     ),
-    ?assertEqual([], proctor_files:suites(Root, [])).
+    ?assertEqual({ok, []}, proctor_files:suites(Root, [])).
 
 modules_test() ->
-    Root = tree("modules", [
-        "src/cart.erl",
-        "src/cart.hrl",
-        "src/deep/stock.erl",
-        "src/shop.app.src",
-        "test/cart_tests.erl",
-        "test/price_tests.erl",
-        "test/helper.erl",
-        "test/shop_SUITE.erl",
-        "test/sub/skipped_tests.erl"
-    ]),
+    Root = project("modules"),
     ?assertEqual(
-        ["cart", "helper", "price_tests", "stock"],
-        proctor_files:modules(Root, ["src"], ["test", "missing"])
+        {ok, [
+            "cart", "gram", "helper", "lex", "nested_tests", "price_tests", "shop_SUITE", "stock"
+        ]},
+        proctor_files:modules(Root, [{"src", true}], ["test", "missing"], ?PATTERN)
     ).
 
-modules_loop_test() ->
-    Root = tree("loop", ["src/cart.erl"]),
-    _ = file:make_symlink(Root, filename:join([Root, "src", "back"])),
-    ?assertEqual(["cart"], proctor_files:modules(Root, ["src"], [])).
+modules_flat_test() ->
+    Root = project("modules_flat"),
+    ?assertEqual(
+        {ok, ["cart", "gram", "lex"]},
+        proctor_files:modules(Root, [{"src", false}], [], ?PATTERN)
+    ).
+
+modules_pattern_test() ->
+    Root = project("modules_pattern"),
+    ?assertEqual(
+        {ok, ["cart", "gram", "lex", "stock"]},
+        proctor_files:modules(Root, [{"src", true}], ["test"], "^cart.*\\.erl$")
+    ).
+
+modules_linked_test() ->
+    Root = tree("linked", ["src/cart.erl", "shared/linked.erl", "shared/vendor/vendored.erl"]),
+    ok = file:make_symlink("../shared/linked.erl", filename:join(Root, "src/linked.erl")),
+    ok = file:make_symlink("../shared/vendor", filename:join(Root, "src/vendor")),
+    ok = file:make_symlink("missing.erl", filename:join(Root, "src/dangling.erl")),
+    ok = file:make_symlink(Root, filename:join(Root, "src/back")),
+    ok = file:make_symlink(filename:join(Root, "src"), filename:join(Root, "src/again")),
+    ?assertEqual(
+        {ok, ["cart", "linked", "vendored"]},
+        proctor_files:modules(Root, [{"src", true}], [], ?PATTERN)
+    ).
+
+unreadable_test() ->
+    Root = tree("unreadable", ["test/a_SUITE.erl", "src/cart.erl"]),
+    Closed = [filename:join(Root, "test"), filename:join(Root, "src")],
+    [ok, ok] = [file:change_mode(Dir, 8#000) || Dir <- Closed],
+    Suites = proctor_files:suites(Root, ["test"]),
+    Modules = proctor_files:modules(Root, [{"src", true}], ["test"], ?PATTERN),
+    Built = proctor_files:built([filename:join(Root, "test")]),
+    Tested = proctor_files:tested([filename:join(Root, "src")], []),
+    [ok, ok] = [file:change_mode(Dir, 8#755) || Dir <- Closed],
+    ?assertMatch({error, {unreadable, _, eacces}}, Suites),
+    ?assertMatch({error, {unreadable, _, eacces}}, Modules),
+    ?assertMatch({error, {unreadable, _, eacces}}, Built),
+    ?assertMatch({error, {unreadable, _, eacces}}, Tested).
+
+built_test() ->
+    Root = tree("built", ["test/a_SUITE.beam", "test/helper.beam", "test/c_SUITE.erl"]),
+    Extras = tree("built_extras", ["b_SUITE.beam"]),
+    ?assertEqual(
+        {ok, ["a_SUITE", "b_SUITE"]},
+        proctor_files:built([filename:join(Root, "test"), Extras, filename:join(Root, "missing")])
+    ).
+
+tested_test() ->
+    Dir = tree("tested", ["notes.txt", "broken.beam"]),
+    ok = beam(Dir, plain, [{total, 1}]),
+    ok = beam(Dir, included, [{test, 0}]),
+    ok = beam(Dir, simple, [{total_test, 0}]),
+    ok = beam(Dir, generated, [{total_test_, 0}]),
+    ok = beam(Dir, suite_like, [{total_test, 1}]),
+    ok = beam(Dir, cart_tests, [{total_test, 0}]),
+    ?assertEqual(
+        {ok, ["broken", "cart_tests", "generated", "simple"]},
+        proctor_files:tested([Dir, filename:join(Dir, "missing")], [])
+    ),
+    ?assertEqual({ok, ["cart_tests"]}, proctor_files:tested([], [{Dir, "^cart.*\\.erl$"}])),
+    ?assertEqual({ok, []}, proctor_files:tested([], [])).
 
 relative_test_() ->
     [
@@ -53,12 +105,42 @@ relative_test_() ->
         ?_assertEqual(".", proctor_files:relative("/work/shop", "/work/shop"))
     ].
 
+project(Name) ->
+    tree(Name, [
+        "src/cart.erl",
+        "src/cart.hrl",
+        "src/deep/stock.erl",
+        "src/gram.yrl",
+        "src/lex.xrl",
+        "src/._junk.erl",
+        "src/shop.app.src",
+        "test/cart_tests.erl",
+        "test/price_tests.erl",
+        "test/helper.erl",
+        "test/shop_SUITE.erl",
+        "test/._hidden.erl",
+        "test/sub/nested_tests.erl"
+    ]).
+
 tree(Name, Paths) ->
     Root = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
     _ = file:del_dir_r(Root),
-    [ok] = lists:usort([touch(filename:join(Root, Path)) || Path <- Paths]),
+    ok = filelib:ensure_path(Root),
+    [] = [Path || Path <- Paths, touch(filename:join(Root, Path)) =/= ok],
     Root.
 
 touch(File) ->
     ok = filelib:ensure_dir(File),
     file:write_file(File, ~"").
+
+beam(Dir, Module, Exports) ->
+    Forms =
+        [{attribute, 1, module, Module}, {attribute, 1, export, Exports}] ++
+            [
+                {function, 1, Name, Arity, [
+                    {clause, 1, lists:duplicate(Arity, {var, 1, '_'}), [], [{atom, 1, ok}]}
+                ]}
+             || {Name, Arity} <- Exports
+            ],
+    {ok, Module, Binary} = compile:forms(Forms),
+    file:write_file(filename:join(Dir, atom_to_list(Module) ++ ".beam"), Binary).

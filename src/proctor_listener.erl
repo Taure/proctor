@@ -11,23 +11,18 @@ are measured.
 
 -behaviour(eunit_listener).
 
--export([start/0, start/1]).
+-export([start/1]).
 -export([init/1, handle_begin/3, handle_end/3, handle_cancel/3, terminate/2]).
 
--type state() :: #{file := file:filename_all(), current := none | {term(), string(), integer()}}.
+-type state() :: #{file := file:filename(), current := none | {term(), string(), integer()}}.
 
 -doc false.
--spec start() -> pid().
-start() ->
-    start("proctor.measured").
-
--doc false.
--spec start(file:filename_all()) -> pid().
+-spec start(file:filename()) -> pid().
 start(File) ->
     eunit_listener:start(?MODULE, File).
 
 -doc false.
--spec init(file:filename_all()) -> state().
+-spec init(file:filename()) -> state().
 init(File) ->
     receive
         {start, _Reference} -> #{file => File, current => none}
