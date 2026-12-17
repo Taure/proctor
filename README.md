@@ -119,8 +119,10 @@ eunit cart 310
 - `--record` writes only when the run passed.
 - `--record` with `--shard` updates the units of that shard and keeps the rest.
 - Units that no longer exist are dropped on the next `--record` of the whole
-  project. A run narrowed with `--suite`, `--dir`, `--group`, `--case`,
-  `--module` or by `ct_opts` only updates what it ran.
+  project. A run narrowed with `--suite`, `--dir`, `--module` or by `ct_opts`
+  only updates what it ran.
+- `--record` is refused with `--group` or `--case`, which would store the time
+  of a part as that of the suite.
 - Suite names are stored relative to the project root, however they were given.
 - Old timings make the shards less even. They never drop or repeat a test.
 - Set another path with `{proctor, [{timings, "ci/timings"}]}.` in `rebar.config`.
@@ -140,8 +142,13 @@ job.
   `--module` but not `--app`, `--dir`, `--file`, `--suite`, `--test` or
   `--generator`.
 - Suites are found in the `test` directory of each app and of the project
-  root. Directories below them are searched when rebar3 compiles them, which
-  for `test` takes `{extra_src_dirs, [{"test", [{recursive, true}]}]}`.
+  root. Directories below them are searched when rebar3 compiles them: for an
+  app with `{extra_src_dirs, [{"test", [{recursive, true}]}]}`, and for the
+  root `test` of an umbrella project unless `erlc_compiler` has
+  `{recursive, false}`.
+- `--dir` cannot name the root of an app or of the project.
+- The check after a run reads `_build`. Suite beams left there by an older
+  configuration fail it; a fresh build does not have them.
 - A timings file that is a symbolic link is refused.
 - EUnit time is measured for each module as a whole. A module without tests
   still counts as a unit, and so does every `_SUITE` module, because
