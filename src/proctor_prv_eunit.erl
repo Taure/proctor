@@ -101,7 +101,7 @@ units(undefined, State) ->
     end;
 units(Modules, _State) ->
     Named = lists:usort(string:lexemes(Modules, ",")),
-    {ok, named, Named -- [Module ++ "_tests" || Module <- Named]}.
+    {ok, named, proctor_files:single(Named)}.
 
 pattern(State) ->
     rebar_state:get(State, eunit_test_regex, ?PATTERN).

@@ -24,7 +24,11 @@ runs into shards of about equal run time, one shard for each CI job.
   and `rebar3 eunit` run. `proctor_SUITE` compares the counts; keep doing that
   for every new project shape.
 - The check after a run (`proctor_run:complete/2`) is the safety net for gaps
-  in discovery. It fails the job; it never widens the plan.
+  in discovery. It fails the job; it never widens the plan. It runs whenever
+  the units come from directories, also directories named in `ct_opts` or
+  with `--dir`. Only an explicit list of suites or modules turns it off.
+- EUnit pairs `M` with `M_tests` only when `M` does not end in `_tests`. Use
+  `proctor_files:paired/1` for that rule, nowhere a hand-written suffix.
 - Command-line selectors replace the ones in `ct_opts`, as in rebar3.
 - A narrowed run never removes timings of units it did not run.
 - The plan must be a function of unit names and the timings file only. Nothing

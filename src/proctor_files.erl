@@ -3,22 +3,23 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([suites/2, modules/4, built/1, tested/2, relative/2]).
+-export([suites/2, modules/4, built/1, tested/2, relative/2, inside/2, single/1, paired/1]).
 
 -export_type([unreadable/0]).
 
 -type unreadable() :: {unreadable, file:filename_all(), file:posix() | badarg}.
 
--spec suites(file:filename(), [file:filename()]) ->
+-spec suites(file:filename(), [{file:filename(), boolean()}]) ->
     {ok, [proctor_plan:unit()]} | {error, unreadable()}.
 suites(Root, Dirs) ->
     try
         {ok,
             lists:usort([
-                unit(Dir, module(Name))
-             || Dir <- Dirs,
-                Name <- names(filename:join(Root, Dir)),
-                lists:suffix("_SUITE.erl", Name)
+                unit(relative(folder(File), Root), module(File))
+             || {Dir, Recursive} <- Dirs,
+                File <- files(filename:join(Root, Dir), Recursive),
+                source(File),
+                lists:suffix("_SUITE.erl", basename(File))
             ])}
     catch
         throw:{unreadable, _, _} = Reason -> {error, Reason}
@@ -75,16 +76,30 @@ tested(Compiled, Matched) ->
 
 -spec relative(file:filename(), file:filename()) -> file:filename().
 relative(Path, Root) ->
-    RootParts = parts(Root),
+    case inside(Path, Root) of
+        {ok, Rest} -> Rest;
+        error -> join(parts(Path))
+    end.
+
+-spec inside(file:filename(), file:filename()) -> {ok, file:filename()} | error.
+inside(Path, Home) ->
+    HomeParts = parts(Home),
     PathParts = parts(Path),
-    case lists:prefix(RootParts, PathParts) of
-        true -> join(lists:nthtail(length(RootParts), PathParts));
-        false -> join(PathParts)
+    case lists:prefix(HomeParts, PathParts) of
+        true -> {ok, join(lists:nthtail(length(HomeParts), PathParts))};
+        false -> error
     end.
 
 -spec single([string()]) -> [string()].
 single(Modules) ->
-    Modules -- [Module ++ "_tests" || Module <- Modules].
+    Modules -- lists:append([paired(Module) || Module <- Modules]).
+
+-spec paired(string()) -> [string()].
+paired(Module) ->
+    case lists:suffix("_tests", Module) of
+        true -> [];
+        false -> [Module ++ "_tests"]
+    end.
 
 -spec unit(file:filename(), string()) -> proctor_plan:unit().
 unit(".", Module) -> Module;
@@ -157,8 +172,20 @@ test(Name) ->
 
 -spec module(file:filename_all()) -> string().
 module(Path) ->
-    case unicode:characters_to_list(filename:rootname(filename:basename(Path))) of
-        Module when is_list(Module) -> Module;
+    text(filename:rootname(filename:basename(Path)), Path).
+
+-spec basename(file:filename_all()) -> string().
+basename(Path) ->
+    text(filename:basename(Path), Path).
+
+-spec folder(file:filename_all()) -> string().
+folder(Path) ->
+    text(filename:dirname(Path), Path).
+
+-spec text(file:filename_all(), file:filename_all()) -> string().
+text(Name, Path) ->
+    case unicode:characters_to_list(Name) of
+        Text when is_list(Text) -> Text;
         _ -> throw({unreadable, Path, badarg})
     end.
 

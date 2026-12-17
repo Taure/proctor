@@ -16,9 +16,11 @@
     ct_umbrella/1,
     ct_dir/1,
     ct_dep/1,
+    ct_nested/1,
     ct_unplanned/1,
     eunit_cover/1,
     eunit_parity/1,
+    eunit_paired/1,
     eunit_record/1,
     eunit_failed/1,
     eunit_unplanned/1,
@@ -43,9 +45,11 @@ groups() ->
             ct_umbrella,
             ct_dir,
             ct_dep,
+            ct_nested,
             ct_unplanned,
             eunit_cover,
             eunit_parity,
+            eunit_paired,
             eunit_record,
             eunit_failed,
             eunit_unplanned,
@@ -206,7 +210,8 @@ ct_refused(Config) ->
         {["--shard", "1/1025"], "--shard takes Index/Count"},
         {["--spec", "test/all.spec"], "proctor cannot split a test spec"},
         {["--retry"], "proctor does not take --retry"},
-        {["--suite", "a_SUITE", "--dir", "test,itest"], "Only a single directory"}
+        {["--suite", "a_SUITE", "--dir", "test,itest"], "Only a single directory"},
+        {["--suite", "test/a\nb_SUITE"], "cannot hold a comma or a control character"}
     ],
     [] = [
         Args
@@ -267,9 +272,63 @@ ct_dep(Config) ->
     ?assertEqual(1, passed(Modules)),
     ?assertNot(filelib:is_file(filename:join(Dir, "rebar.lock"))).
 
+ct_nested(Config) ->
+    Dir = dir(Config),
+    Nested = [~"test/a_SUITE", ~"test/sub/deeper/m_SUITE", ~"test/sub/n_SUITE"],
+    Recursive = ~"{extra_src_dirs, [{\"test\", [{recursive, true}]}]}.\n",
+    {0, Flat} = proctor(Dir, ["ct"]),
+    {0, FlatPlain} = rebar3(Dir, ["ct"]),
+    ?assertEqual([~"test/a_SUITE"], chosen(Flat)),
+    ?assertEqual(1, passed(FlatPlain)),
+    ?assertEqual(passed(FlatPlain), passed(Flat)),
+    ok = file:write_file(filename:join(Dir, "rebar.config"), [config(), Recursive]),
+    {0, First} = proctor(Dir, ["ct", "--shard", "1/2"]),
+    {0, Second} = proctor(Dir, ["ct", "--shard", "2/2"]),
+    {0, Whole} = proctor(Dir, ["ct", "--record"]),
+    {0, Plain} = rebar3(Dir, ["ct"]),
+    ?assertEqual(Nested, lists:sort(chosen(First) ++ chosen(Second))),
+    ?assertEqual(Nested, chosen(Whole)),
+    ?assertEqual(3, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)),
+    ?assertEqual(passed(Plain), passed(Whole)),
+    ?assertNotEqual(nomatch, string:find(Whole, "recorded 3 of 3 suites")),
+    ok = file:write_file(
+        filename:join(Dir, "rebar.config"),
+        [config(), Recursive, ~"{ct_opts, [{dir, \"test\"}]}.\n"]
+    ),
+    {0, Pinned} = proctor(Dir, ["ct"]),
+    {0, PinnedPlain} = rebar3(Dir, ["ct"]),
+    ?assertEqual(Nested, chosen(Pinned)),
+    ?assertEqual(3, passed(PinnedPlain)),
+    ?assertEqual(passed(PinnedPlain), passed(Pinned)),
+    ok = file:delete(filename:join(Dir, "test/a_SUITE.erl")),
+    ok = file:write_file(
+        filename:join(Dir, "test/sub/bad_SUITE.erl"), suite("bad_SUITE", "ok = failed")
+    ),
+    {1, Bad} = proctor(Dir, ["ct"]),
+    {1, _} = rebar3(Dir, ["ct"]),
+    ?assertEqual(
+        [~"test/sub/bad_SUITE", ~"test/sub/deeper/m_SUITE", ~"test/sub/n_SUITE"], chosen(Bad)
+    ),
+    ok = file:write_file(filename:join(Dir, "rebar.config"), [config(), Recursive]),
+    {1, Only} = proctor(Dir, ["ct"]),
+    ?assertNotEqual(nomatch, string:find(Only, "Failed 1 tests. Passed 2 tests.")).
+
 ct_unplanned(Config) ->
     Dir = dir(Config),
-    ok = blind(Dir, "lists:suffix(\"_SUITE.erl\", Name)", "lists:suffix(\"a_SUITE.erl\", Name)"),
+    ok = blind(
+        Dir,
+        "lists:suffix(\"_SUITE.erl\", basename(File))",
+        "lists:suffix(\"a_SUITE.erl\", basename(File))"
+    ),
+    ok = file:write_file(
+        filename:join(Dir, "rebar.config"), [config(), ~"{ct_opts, [{dir, \"test\"}]}.\n"]
+    ),
+    {1, Pinned} = proctor(Dir, ["ct"]),
+    {1, Given} = proctor(Dir, ["ct", "--dir", "test"]),
+    ?assertNotEqual(nomatch, string:find(Pinned, "b_SUITE, c_SUITE, d_SUITE")),
+    ?assertNotEqual(nomatch, string:find(Given, "b_SUITE, c_SUITE, d_SUITE")),
+    ok = file:write_file(filename:join(Dir, "rebar.config"), config()),
     {1, Output} = proctor(Dir, ["ct", "--record"]),
     {0, Named} = proctor(Dir, ["ct", "--suite", "test/a_SUITE"]),
     ?assertEqual([~"test/a_SUITE"], chosen(Output)),
@@ -320,6 +379,27 @@ eunit_parity(Config) ->
     ?assertEqual(digest(First), digest(Second)),
     ?assertEqual(7, passed(Plain)),
     ?assertEqual(passed(Plain), passed(First) + passed(Second)).
+
+eunit_paired(Config) ->
+    Dir = dir(Config),
+    {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
+    {0, Second} = proctor(Dir, ["eunit", "--shard", "2/2"]),
+    {0, Plain} = rebar3(Dir, ["eunit"]),
+    {0, Named} = proctor(Dir, ["eunit", "--module", "api_tests,api_tests_tests,cart_tests,cart"]),
+    ?assertEqual(
+        [~"api_tests", ~"api_tests_tests", ~"cart"], lists:sort(chosen(First) ++ chosen(Second))
+    ),
+    ?assertEqual(4, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)),
+    ?assertEqual([~"api_tests", ~"api_tests_tests", ~"cart"], chosen(Named)),
+    ?assertEqual(passed(Plain), passed(Named)),
+    ok = file:write_file(
+        filename:join(Dir, "test/api_tests_tests.erl"),
+        tests("api_tests_tests", ["bad_test() -> ?assertEqual(1, 2)."])
+    ),
+    {1, _} = rebar3(Dir, ["eunit"]),
+    {1, Failed} = proctor(Dir, ["eunit"]),
+    ?assertNotEqual(nomatch, string:find(Failed, "1 failures")).
 
 eunit_record(Config) ->
     Dir = dir(Config),
@@ -428,6 +508,21 @@ project(ct_dir) ->
         ],
         "itest/slow_SUITE.erl" => suite("slow_SUITE", "4 = cart:total(2)"),
         "test/fast_SUITE.erl" => suite("fast_SUITE", "ok = skipped")
+    };
+project(ct_nested) ->
+    (base())#{
+        "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
+        "test/sub/n_SUITE.erl" => suite("n_SUITE", "4 = cart:total(2)"),
+        "test/sub/deeper/m_SUITE.erl" => suite("m_SUITE", "ok")
+    };
+project(eunit_paired) ->
+    (base())#{
+        "src/cart.erl" => [module("cart", "total(X) -> X * 2."), inline("cart")],
+        "test/cart_tests.erl" =>
+            tests("cart_tests", ["total_test() -> ?assertEqual(4, cart:total(2))."]),
+        "test/api_tests.erl" => tests("api_tests", ["api_test() -> ?assert(true)."]),
+        "test/api_tests_tests.erl" =>
+            tests("api_tests_tests", ["more_test() -> ?assert(true)."])
     };
 project(ct_dep) ->
     (base())#{

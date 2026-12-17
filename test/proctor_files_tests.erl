@@ -9,16 +9,51 @@ suites_test() ->
         "test/b_SUITE.erl",
         "test/a_SUITE.erl",
         "test/helper.erl",
+        "test/._hidden_SUITE.erl",
         "test/a_SUITE_data/c_SUITE.erl",
         "test/sub/d_SUITE.erl",
+        "test/sub/deeper/f_SUITE.erl",
         "apps/shop/test/e_SUITE.erl",
-        "apps/shop/test/e_SUITE.hrl"
+        "apps/shop/test/e_SUITE.hrl",
+        "g_SUITE.erl"
     ]),
+    Flat = [
+        {"test", false}, {"apps/shop/test", false}, {"missing", true}, {"test/helper.erl", true}
+    ],
     ?assertEqual(
         {ok, ["apps/shop/test/e_SUITE", "test/a_SUITE", "test/b_SUITE"]},
-        proctor_files:suites(Root, ["test", "apps/shop/test", "missing", "test/helper.erl"])
+        proctor_files:suites(Root, Flat)
     ),
+    ?assertEqual(
+        {ok, [
+            "test/a_SUITE",
+            "test/a_SUITE_data/c_SUITE",
+            "test/b_SUITE",
+            "test/sub/d_SUITE",
+            "test/sub/deeper/f_SUITE"
+        ]},
+        proctor_files:suites(Root, [{"test", true}])
+    ),
+    ?assertEqual({ok, ["test/sub/d_SUITE"]}, proctor_files:suites(Root, [{"test/sub", false}])),
+    ?assertEqual({ok, ["g_SUITE"]}, proctor_files:suites(Root, [{".", false}])),
     ?assertEqual({ok, []}, proctor_files:suites(Root, [])).
+
+single_test() ->
+    ?assertEqual(
+        ["api_tests", "api_tests_tests", "cart", "stock_tests"],
+        proctor_files:single(["api_tests", "api_tests_tests", "cart", "cart_tests", "stock_tests"])
+    ),
+    ?assertEqual(["cart_tests"], proctor_files:paired("cart")),
+    ?assertEqual([], proctor_files:paired("cart_tests")).
+
+inside_test_() ->
+    [
+        ?_assertEqual({ok, "test"}, proctor_files:inside("apps/a/test", "apps/a")),
+        ?_assertEqual({ok, "test/sub"}, proctor_files:inside("./test/sub", ".")),
+        ?_assertEqual({ok, "."}, proctor_files:inside("apps/a", "apps/a")),
+        ?_assertEqual(error, proctor_files:inside("apps/ab/test", "apps/a")),
+        ?_assertEqual(error, proctor_files:inside("test", "apps/a"))
+    ].
 
 modules_test() ->
     Root = project("modules"),
@@ -59,7 +94,7 @@ unreadable_test() ->
     Root = tree("unreadable", ["test/a_SUITE.erl", "src/cart.erl"]),
     Closed = [filename:join(Root, "test"), filename:join(Root, "src")],
     [ok, ok] = [file:change_mode(Dir, 8#000) || Dir <- Closed],
-    Suites = proctor_files:suites(Root, ["test"]),
+    Suites = proctor_files:suites(Root, [{"test", false}]),
     Modules = proctor_files:modules(Root, [{"src", true}], ["test"], ?PATTERN),
     Built = proctor_files:built([filename:join(Root, "test")]),
     Tested = proctor_files:tested([filename:join(Root, "src")], []),

@@ -46,7 +46,8 @@ Both commands take the options of `rebar3 ct` and `rebar3 eunit`. With
 `--suite`, `--dir` or `--module` only what is named is split.
 
 `--plan` prints every shard and the plan id and runs nothing. `--expect ID`
-fails the job when its own plan id is another one.
+fails the job when its own plan id is another one. The id is short: it catches
+jobs that disagree by accident and is no protection against tampering.
 
 ### GitHub Actions
 
@@ -139,7 +140,9 @@ job.
   `--module` but not `--app`, `--dir`, `--file`, `--suite`, `--test` or
   `--generator`.
 - Suites are found in the `test` directory of each app and of the project
-  root, not in directories below them. This is what `rebar3 ct` does.
+  root. Directories below them are searched when rebar3 compiles them, which
+  for `test` takes `{extra_src_dirs, [{"test", [{recursive, true}]}]}`.
+- A timings file that is a symbolic link is refused.
 - EUnit time is measured for each module as a whole. A module without tests
   still counts as a unit, and so does every `_SUITE` module, because
   `rebar3 eunit` looks for tests in those as well.
