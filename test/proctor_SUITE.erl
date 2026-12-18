@@ -139,13 +139,14 @@ ct_narrowed(Config) ->
     {0, Joined} = proctor(Dir, [
         "ct", "--record", "--dir", filename:join(Dir, "test"), "--suite", "c_SUITE"
     ]),
+    {ok, Timings} = proctor_timings:load(File),
+    ok = file:write_file(File, ~"ct test/a_SUITE 9000\nct test/b_SUITE 20\nct test/c_SUITE 30\n"),
     {0, Listed} = proctor(Dir, ["ct", "--dir", filename:join(Dir, "test"), "--shard", "1/4"]),
     ?assertEqual([~"test/a_SUITE"], chosen(Bare)),
     ?assertEqual([~"test/b_SUITE"], chosen(Dotted)),
     ?assertEqual([~"test/c_SUITE"], chosen(Joined)),
     ?assertEqual([~"test/a_SUITE"], chosen(Listed)),
     ?assertNotEqual(nomatch, string:find(Bare, "about 0s of 0s")),
-    {ok, Timings} = proctor_timings:load(File),
     ?assertEqual(
         [
             {ct, "test/a_SUITE"},
