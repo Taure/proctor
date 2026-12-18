@@ -867,12 +867,31 @@ suite(Name, Body) ->
 
 %% A suite whose test cases write their names to trace.log in the project.
 traced(Name) ->
-    Cases = [one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve],
+    Cases = [
+        one,
+        two,
+        three,
+        four,
+        five,
+        six,
+        seven,
+        eight,
+        nine,
+        ten,
+        eleven,
+        twelve,
+        thirteen,
+        fourteen,
+        fifteen,
+        sixteen
+    ],
     io_lib:format(
         "-module(~ts).\n-export([all/0, groups/0]).\n-export([~ts]).\n"
-        "all() -> [one, two, three, four, {group, loose}, {group, strict}].\n"
+        "all() -> [one, two, three, four, {group, loose}, {group, strict}, "
+        "{group, made, [sequence]}].\n"
         "groups() -> [{loose, [], [five, six, seven, eight]}, "
-        "{strict, [sequence], [nine, ten, eleven, twelve]}].\n~ts",
+        "{strict, [sequence], [nine, ten, eleven, twelve]}, "
+        "{made, [], [thirteen, fourteen, fifteen, sixteen]}].\n~ts",
         [
             Name,
             lists:join(", ", [io_lib:format("~ts/1", [Case]) || Case <- Cases]),
@@ -896,9 +915,14 @@ note(Line) ->
 traced(Suite, Seed) ->
     Groups = #{
         {group, loose} => order([five, six, seven, eight], Seed, {Suite, loose}),
-        {group, strict} => [nine, ten, eleven, twelve]
+        {group, strict} => [nine, ten, eleven, twelve],
+        {group, made, [sequence]} => [thirteen, fourteen, fifteen, sixteen]
     },
-    All = order([one, two, three, four, {group, loose}, {group, strict}], Seed, Suite),
+    All = order(
+        [one, two, three, four, {group, loose}, {group, strict}, {group, made, [sequence]}],
+        Seed,
+        Suite
+    ),
     [
         iolist_to_binary(io_lib:format("~ts ~ts", [Suite, Case]))
      || Entry <- All, Case <- maps:get(Entry, Groups, [Entry])

@@ -195,7 +195,7 @@ format_error({shard, Value}) ->
         [Value]
     );
 format_error({seed, Value}) ->
-    io_lib:format("--seed takes a whole number from 0 to 4294967295, or random. Got ~ts", [Value]);
+    io_lib:format("--seed takes a whole number from 0 to 4294967295, or random. Got ~0tp", [Value]);
 format_error({name, Unit}) ->
     io_lib:format("Cannot run ~0tp: a name cannot hold a comma or a control character", [Unit]);
 format_error({timings, File, Reason}) ->

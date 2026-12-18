@@ -15,11 +15,12 @@ the hook on its own.
 With `{ct_hooks, [{proctor_cth, #{file => File, seed => Seed}}]}` the hook
 also runs the test cases of each suite in the order that
 `proctor_order:shuffle/3` makes of the seed, in `all/0` and inside each group.
-A group with the `sequence` or `shuffle` property keeps its own order. The
-seed is kept for the run in a persistent term, since Common Test hands no
-state to the callbacks that see the test cases, so one run in a node can be
-shuffled at a time. Give the hook as a start option: named in `suite/0` it
-starts after Common Test has read the test cases of that suite.
+A group with the `sequence` or `shuffle` property keeps its own order, also
+when `all/0` gives it that property. A test specification that does so is not
+seen. The seed is kept for the run in a persistent term, since Common Test
+hands no state to the callbacks that see the test cases, so one run in a node
+can be shuffled at a time. Give the hook as a start option: named in `suite/0`
+it starts after Common Test has read the test cases of that suite.
 """.
 
 -export([init/2, terminate/1, post_groups/2, post_all/3]).
@@ -28,7 +29,8 @@ starts after Common Test has read the test cases of that suite.
 
 -type state() :: #{
     file := file:filename_all(),
-    started := #{module() => {integer(), counters:counters_ref()}}
+    started := #{module() => {integer(), counters:counters_ref()}},
+    seed := proctor_order:seed() | undefined
 }.
 
 -define(SEED, {?MODULE, seed}).
@@ -41,23 +43,35 @@ starts after Common Test has read the test cases of that suite.
 -doc false.
 -spec init(term(), options()) -> {ok, state()}.
 init(_Id, #{file := File} = Options) ->
-    ok = seeded(maps:get(seed, Options, undefined)),
-    {ok, #{file => File, started => #{}}};
-init(Id, File) ->
+    Seed = maps:get(seed, Options, undefined),
+    ok = seeded(Seed),
+    {ok, #{file => File, started => #{}, seed => Seed}};
+init(Id, File) when not is_map(File) ->
     init(Id, #{file => File}).
 
 -doc false.
 -spec terminate(state()) -> ok.
-terminate(_State) ->
-    seeded(undefined).
+terminate(#{seed := Seed}) ->
+    case persistent_term:get(?SEED, undefined) of
+        {Seed, _Run} ->
+            _ = persistent_term:erase(?SEED),
+            ok;
+        _ ->
+            ok
+    end.
 
 -doc false.
--spec post_groups(module(), [term()]) -> [term()].
-post_groups(Suite, Groups) ->
+-spec post_groups(module(), term()) -> term().
+post_groups(Suite, Groups) when is_list(Groups) ->
     case seed() of
-        undefined -> Groups;
-        Seed -> [group(Group, Suite, Seed) || Group <- Groups]
-    end.
+        undefined ->
+            Groups;
+        Seed ->
+            Held = held(listed(Suite)),
+            [group(Group, Suite, Seed, Held) || Group <- Groups]
+    end;
+post_groups(_Suite, Groups) ->
+    Groups.
 
 -doc false.
 -spec post_all(module(), tests(), [term()]) -> tests().
@@ -120,25 +134,61 @@ measured(Suite, #{file := File, started := Started} = State) ->
             State
     end.
 
-group({Name, Properties, Members}, Suite, Seed) when is_list(Properties), is_list(Members) ->
-    Inner = [group(Member, Suite, Seed) || Member <- Members],
-    case ordered(Properties) of
+group({Name, Properties, Members}, Suite, Seed, Held) when
+    is_list(Properties), is_list(Members)
+->
+    Inner = [group(Member, Suite, Seed, Held) || Member <- Members],
+    case ordered(Properties) orelse lists:member(Name, Held) of
         true -> {Name, Properties, Inner};
         false -> {Name, Properties, proctor_order:shuffle(Inner, Seed, {Suite, Name})}
     end;
-group(Member, _Suite, _Seed) ->
+group(Member, _Suite, _Seed, _Held) ->
     Member.
 
+%% all/0 can give a group other properties than groups/0 did, and Common Test
+%% applies them after post_groups/2 has run.
+-spec listed(module()) -> [term()].
+listed(Suite) ->
+    try Suite:all() of
+        Tests when is_list(Tests) -> Tests;
+        _ -> []
+    catch
+        _:_ -> []
+    end.
+
+-spec held([term()]) -> [term()].
+held(Tests) ->
+    lists:append([outer(Test) || Test <- Tests]).
+
+outer({group, Name, Properties}) ->
+    holds(Name, Properties);
+outer({group, Name, Properties, Subs}) when is_list(Subs) ->
+    holds(Name, Properties) ++ lists:append([inner(Sub) || Sub <- Subs]);
+outer(_Test) ->
+    [].
+
+inner({Name, Properties}) ->
+    holds(Name, Properties);
+inner({Name, Properties, Subs}) when is_list(Subs) ->
+    holds(Name, Properties) ++ lists:append([inner(Sub) || Sub <- Subs]);
+inner(_Sub) ->
+    [].
+
+holds(Name, Properties) when is_list(Properties) -> [Name || ordered(Properties)];
+holds(_Name, _Properties) -> [].
+
+%% A run of Common Test has its own ct_util_server, so the seed that a run
+%% left behind is not taken for the seed of the next one.
 seeded(undefined) ->
-    _ = persistent_term:erase(?SEED),
     ok;
-seeded(Seed) ->
-    persistent_term:put(?SEED, Seed).
+seeded(Seed) when is_integer(Seed), Seed >= 0 ->
+    persistent_term:put(?SEED, {Seed, whereis(ct_util_server)}).
 
 -spec seed() -> proctor_order:seed() | undefined.
 seed() ->
+    Run = whereis(ct_util_server),
     case persistent_term:get(?SEED, undefined) of
-        Seed when is_integer(Seed), Seed >= 0 -> Seed;
+        {Seed, Run} when is_integer(Seed), Seed >= 0 -> Seed;
         _ -> undefined
     end.
 

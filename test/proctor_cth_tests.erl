@@ -2,6 +2,8 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+-export([all/0]).
+
 measured_test() ->
     File = file("cth_measured"),
     {ok, State} = proctor_cth:init(id, File),
@@ -85,21 +87,75 @@ seeded_test() ->
     ?assertEqual(Groups, proctor_cth:post_groups(a_SUITE, Groups)),
     ?assertEqual(All, proctor_cth:post_all(a_SUITE, All, [])).
 
-%% A run that never ended leaves its seed behind. The next one drops it.
-left_test() ->
+%% all/0 of this module makes a sequence of one group and hands another one
+%% a shuffle of its own, as a suite can.
+overridden_test() ->
     Cases = [one, two, three, four, five, six],
-    {ok, _} = proctor_cth:init(id, #{file => file("cth_left"), seed => 7}),
-    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
-    {ok, State} = proctor_cth:init(id, file("cth_left")),
-    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    Groups = [
+        {made, [], Cases},
+        {own, [], Cases},
+        {loose, [], Cases},
+        {outer, [], [{deep, [], Cases}, {deeper, [parallel], Cases}]}
+    ],
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_overridden"), seed => 7}),
+    [Made, Own, Loose, {outer, [], [_, _] = Outer}] = proctor_cth:post_groups(?MODULE, Groups),
+    ?assertEqual({made, [], Cases}, Made),
+    ?assertEqual({own, [], Cases}, Own),
+    ?assertEqual({loose, [], proctor_order:shuffle(Cases, 7, {?MODULE, loose})}, Loose),
+    ?assertEqual(
+        lists:sort([{deep, [], Cases}, {deeper, [parallel], Cases}]), lists:sort(Outer)
+    ),
     ok = proctor_cth:terminate(State).
 
-unseeded_test() ->
+all() ->
+    [
+        {group, made, [sequence]},
+        {group, own, [{shuffle, {1, 2, 3}}]},
+        {group, loose, default},
+        {group, outer, [], [{deep, [sequence]}, {deeper, [parallel], [{deepest, [shuffle]}]}]},
+        {group, deeper, [sequence]}
+    ].
+
+%% Two of these hooks in one run: the one without a seed leaves the seed of
+%% the other alone, at its start and at its end.
+shared_test() ->
     Cases = [one, two, three, four, five, six],
-    {ok, State} = proctor_cth:init(id, #{file => file("cth_unseeded")}),
-    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
-    ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}])),
-    ?assertEqual(ok, proctor_cth:terminate(State)).
+    {ok, Seeded} = proctor_cth:init(id, #{file => file("cth_shared"), seed => 7}),
+    {ok, Plain} = proctor_cth:init(id, file("cth_shared_plain")),
+    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ok = proctor_cth:terminate(Plain),
+    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ok = proctor_cth:terminate(Seeded),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
+
+%% A run that never ended leaves its seed behind. The next run of Common Test
+%% has another ct_util_server and does not take it.
+left_test() ->
+    Cases = [one, two, three, four, five, six],
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_left"), seed => 7}),
+    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    Next = spawn_link(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    true = register(ct_util_server, Next),
+    try
+        ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+        ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}]))
+    after
+        true = unregister(ct_util_server),
+        Next ! stop
+    end,
+    ok = proctor_cth:terminate(State).
+
+refused_test() ->
+    File = file("cth_refused"),
+    ?assertError(function_clause, proctor_cth:init(id, #{file => File, seed => -1})),
+    %% Common Test hands over whatever a suite or a config file says.
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{seed => 7}])),
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, seed => "7"}])),
+    ?assertEqual(groups, proctor_cth:post_groups(a_SUITE, groups)).
 
 file(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
