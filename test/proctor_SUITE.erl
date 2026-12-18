@@ -19,9 +19,12 @@
     ct_dep/1,
     ct_nested/1,
     ct_unplanned/1,
+    ct_capped/1,
+    ct_merge/1,
     eunit_cover/1,
     eunit_parity/1,
     eunit_paired/1,
+    eunit_twice/1,
     eunit_record/1,
     eunit_failed/1,
     eunit_unplanned/1,
@@ -49,9 +52,12 @@ groups() ->
             ct_dep,
             ct_nested,
             ct_unplanned,
+            ct_capped,
+            ct_merge,
             eunit_cover,
             eunit_parity,
             eunit_paired,
+            eunit_twice,
             eunit_record,
             eunit_failed,
             eunit_unplanned,
@@ -366,12 +372,59 @@ ct_unplanned(Config) ->
     ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))),
     ?assertEqual(1, passed(Named)).
 
+ct_capped(Config) ->
+    Dir = dir(Config),
+    File = filename:join(Dir, "proctor.timings"),
+    {0, Untimed} = proctor(Dir, ["ct", "--plan", "--shard", "1/4"]),
+    ok = file:write_file(
+        File, ~"ct test/a_SUITE 90000\nct test/b_SUITE 1000\nct test/c_SUITE 1000\n"
+    ),
+    {0, Capped} = proctor(Dir, ["ct", "--plan", "--shard", "1/2"]),
+    {0, Whole} = proctor(Dir, ["ct", "--plan"]),
+    ok = file:write_file(
+        File, ~"ct test/a_SUITE 1000\nct test/b_SUITE 1000\nct test/c_SUITE 1000\n"
+    ),
+    {0, Even} = proctor(Dir, ["ct", "--plan", "--shard", "1/2"]),
+    Note = "test/a_SUITE takes 1m 30s and is the longest shard on its own",
+    ?assertNotEqual(nomatch, string:find(Capped, Note)),
+    ?assertEqual([nomatch, nomatch, nomatch], [
+        string:find(Output, "on its own")
+     || Output <- [Untimed, Whole, Even]
+    ]).
+
+ct_merge(Config) ->
+    Dir = dir(Config),
+    File = filename:join(Dir, "proctor.timings"),
+    Base =
+        ~"ct test/a_SUITE 10\nct test/b_SUITE 10\nct test/c_SUITE 10\nct test/d_SUITE 10\nct test/gone_SUITE 5\neunit kept 6\n",
+    ok = file:write_file(File, Base),
+    {1, None} = proctor(Dir, ["merge"]),
+    {1, Missing} = proctor(Dir, ["merge", "missing.timings"]),
+    ?assertEqual({ok, Base}, file:read_file(File)),
+    {0, _} = proctor(Dir, ["ct", "--shard", "1/2", "--record"]),
+    {ok, _} = file:copy(File, filename:join(Dir, "one.timings")),
+    ok = file:write_file(File, Base),
+    {0, _} = proctor(Dir, ["ct", "--shard", "2/2", "--record"]),
+    {ok, _} = file:copy(File, filename:join(Dir, "two.timings")),
+    ok = file:write_file(File, Base),
+    {0, Merged} = proctor(Dir, ["merge", "one.timings", "two.timings"]),
+    {ok, Timings} = proctor_timings:load(File),
+    ?assertEqual(
+        ["test/a_SUITE", "test/b_SUITE", "test/c_SUITE", "test/d_SUITE"],
+        lists:sort(maps:keys(proctor_timings:known(ct, Timings)))
+    ),
+    ?assert(maps:get({ct, "test/a_SUITE"}, Timings) >= 300),
+    ?assertEqual(#{"kept" => 6}, proctor_timings:known(eunit, Timings)),
+    ?assertNotEqual(nomatch, string:find(None, "proctor merge takes the timings files")),
+    ?assertNotEqual(nomatch, string:find(Missing, "missing or holds no timings")),
+    ?assertNotEqual(nomatch, string:find(Merged, "merged 2 files into proctor.timings")).
+
 eunit_cover(Config) ->
     Dir = dir(Config),
     {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
     {0, Second} = proctor(Dir, ["eunit", "--shard", "2/2"]),
     {0, Plain} = rebar3(Dir, ["eunit"]),
-    ?assertEqual([~"cart", ~"price_tests", ~"stock"], chosen(First)),
+    ?assertEqual([~"cart", ~"stock", ~"price_tests"], chosen(First)),
     ?assertEqual([~"helper", ~"shop_SUITE"], chosen(Second)),
     ?assertEqual(digest(First), digest(Second)),
     ?assertEqual(5, passed(Plain)),
@@ -422,6 +475,21 @@ eunit_paired(Config) ->
     {1, _} = rebar3(Dir, ["eunit"]),
     {1, Failed} = proctor(Dir, ["eunit"]),
     ?assertNotEqual(nomatch, string:find(Failed, "1 failures")).
+
+eunit_twice(Config) ->
+    Dir = dir(Config),
+    {0, Plain} = rebar3(Dir, ["eunit"]),
+    {0, Whole} = proctor(Dir, ["eunit"]),
+    {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
+    {0, Second} = proctor(Dir, ["eunit", "--shard", "2/2"]),
+    {1, _} = rebar3(Dir, ["eunit", "--module", "apex_tests,store"]),
+    ?assertEqual(
+        [~"cart", ~"store", ~"store_tests", ~"apex_tests", ~"helper", ~"helper_tests"],
+        chosen(Whole)
+    ),
+    ?assertEqual(9, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(Whole)),
+    ?assertEqual(passed(Plain), passed(First) + passed(Second)).
 
 eunit_record(Config) ->
     Dir = dir(Config),
@@ -551,6 +619,21 @@ project(eunit_paired) ->
         "test/api_tests.erl" => tests("api_tests", ["api_test() -> ?assert(true)."]),
         "test/api_tests_tests.erl" =>
             tests("api_tests_tests", ["more_test() -> ?assert(true)."])
+    };
+project(eunit_twice) ->
+    (base())#{
+        "src/store.erl" => [
+            module("store", "total(X) -> X."),
+            ~"-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"inline_test() -> true = register(store_claim, self()), ",
+            ~"?assert(unregister(store_claim)).\n"
+        ],
+        "src/store_tests.erl" => tests("store_tests", ["total_test() -> ?assert(true)."]),
+        "test/apex_tests.erl" =>
+            tests("apex_tests", ["claim_test() -> ?assert(register(apex_claim, self()))."]),
+        "test/helper.erl" => tests("helper", ["four_test() -> ?assert(true)."]),
+        "test/helper_tests.erl" =>
+            tests("helper_tests", ["one_test() -> ?assert(true).", "two_test() -> ?assert(true)."])
     };
 project(ct_dep) ->
     (base())#{

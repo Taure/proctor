@@ -136,6 +136,34 @@ merge_test() ->
         proctor_timings:merge(ct, ["kept", "slower", "new"], #{"slower" => 30, "new" => 5}, Timings)
     ).
 
+combine_test() ->
+    Base = #{{ct, "kept"} => 1, {ct, "gone"} => 2, {ct, "slower"} => 3, {eunit, "kept"} => 4},
+    First = #{{ct, "kept"} => 1, {ct, "slower"} => 30, {ct, "new"} => 5, {eunit, "kept"} => 4},
+    Second = Base#{{eunit, "kept"} => 40, {eunit, "new"} => 6},
+    ?assertEqual(
+        #{
+            {ct, "kept"} => 1,
+            {ct, "slower"} => 30,
+            {ct, "new"} => 5,
+            {eunit, "kept"} => 40,
+            {eunit, "new"} => 6
+        },
+        proctor_timings:combine(Base, [First, Second])
+    ),
+    ?assertEqual(Base, proctor_timings:combine(Base, [Base, Base])),
+    ?assertEqual(Base, proctor_timings:combine(Base, [])).
+
+combine_last_test() ->
+    Base = #{{ct, "a"} => 1, {ct, "b"} => 2},
+    ?assertEqual(
+        #{{ct, "a"} => 30, {ct, "b"} => 2},
+        proctor_timings:combine(Base, [Base#{{ct, "a"} => 20}, Base#{{ct, "a"} => 30}])
+    ),
+    ?assertEqual(
+        #{{ct, "a"} => 20, {ct, "b"} => 2},
+        proctor_timings:combine(Base, [#{{ct, "b"} => 2}, Base#{{ct, "a"} => 20}])
+    ).
+
 file(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
     ok = filelib:ensure_dir(File),

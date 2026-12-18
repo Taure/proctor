@@ -95,8 +95,8 @@ and pass it on:
 
 ## How it splits
 
-- A unit is a Common Test suite or an EUnit module. A module and its `_tests`
-  module are one unit.
+- A unit is a Common Test suite or an EUnit module. A source module and its
+  `_tests` module in a test directory are one unit.
 - Units are found the way `rebar3 ct` and `rebar3 eunit` find them. After a
   passing run proctor compares the plan with what was compiled. A suite, or a
   module with EUnit tests, that is in no shard fails the job.
@@ -105,6 +105,14 @@ and pass it on:
 - A unit without a timing counts as the median of the others.
 - The plan depends only on the unit names and the timings file. Jobs that see
   the same commit compute the same plan and print the same `plan` id.
+- A shard runs its EUnit modules in the order of `rebar3 eunit`: source
+  modules first, then the modules of the test directories, each by name.
+  Tests that pass only in that order still fail when a shard separates them.
+- `rebar3 eunit` runs `helper_tests` twice when `helper.erl` sits beside it in
+  a test directory, or when both are source modules. proctor does the same, so
+  the test counts of all shards add up to those of a plain run.
+- `--plan` says when one unit is the longest shard on its own. More shards do
+  not shorten the run then; splitting that suite or module does.
 
 ## The timings file
 
@@ -126,6 +134,29 @@ eunit cart 310
 - Suite names are stored relative to the project root, however they were given.
 - Old timings make the shards less even. They never drop or repeat a test.
 - Set another path with `{proctor, [{timings, "ci/timings"}]}.` in `rebar.config`.
+
+### Recording from sharded jobs
+
+Each job records its own shard, which updates `proctor.timings` in its own
+checkout:
+
+```
+rebar3 proctor ct --shard 2/4 --record
+```
+
+Collect the files of all jobs, for example as build artifacts, and join them
+in a checkout of the same commit:
+
+```
+rebar3 proctor merge shard-1/proctor.timings shard-2/proctor.timings
+```
+
+- A timing that a job changed or added replaces the committed one.
+- A unit that a job dropped is dropped, unless another job measured it.
+- A file that is missing or holds no timings stops the merge.
+- Do not record shard after shard in one checkout. Each recording changes the
+  timings, so the next shard computes another plan and tests are skipped or
+  repeated.
 
 Keep the file in the repository. If jobs of one run read different timings,
 for example from a cache that changed between them, they compute different
