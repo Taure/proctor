@@ -32,6 +32,7 @@ do(State) ->
         {ok, Options} ?= effective(Args, rebar_state:get(State, ct_opts, [])),
         ok ?= refuse([spec, retry], Args),
         ok ?= refuse([spec, group, testcase], Options),
+        ok ?= recordable(Args),
         {ok, Scope, Units, Built} ?=
             units(listed(suite, Args, Options), listed(dir, Args, Options), State, Root),
         {ok, Run} ?= proctor_run:plan(ct, Units, Scope, State),
@@ -47,6 +48,15 @@ format_error(Key) when Key =:= group; Key =:= testcase ->
     io_lib:format("proctor cannot split with ~ts in ct_opts. Give it on the command line.", [Key]);
 format_error(ct_opts) ->
     "ct_opts in rebar.config must be a list.";
+format_error(record) ->
+    "proctor does not take --record with --group or --case: "
+    "the time would not be that of the whole suite.";
+format_error({home, Dir}) ->
+    io_lib:format(
+        "proctor cannot split the suites in ~ts, the root of an app or of the project. "
+        "Use rebar3 ct.",
+        [Dir]
+    );
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
@@ -102,11 +112,23 @@ units(Suites, [Dir], _State, Root) ->
 units(_Suites, _Dirs, _State, _Root) ->
     {error, {?MODULE, dirs}}.
 
+recordable(Args) ->
+    Narrowed = proplists:is_defined(group, Args) orelse proplists:is_defined(testcase, Args),
+    case proplists:get_value(record, Args, false) =:= true andalso Narrowed of
+        true -> {error, {?MODULE, record}};
+        false -> ok
+    end.
+
 found(Scope, Dirs, State, Root) ->
     Homes = homes(State, Root),
-    Places = [placed(Dir, Homes) || Dir <- Dirs],
-    case proctor_files:suites(Root, [{Dir, Recursive} || {Dir, Recursive, _} <- Places]) of
-        {ok, Units} -> {ok, Scope, Units, [Built || {_, _, Built} <- Places]};
+    maybe
+        [] ?= [Dir || Dir <- Dirs, lists:keymember(Dir, 1, Homes)],
+        Places = [placed(Dir, Homes) || Dir <- Dirs],
+        {ok, Units} ?=
+            proctor_files:suites(Root, [{Dir, Recursive} || {Dir, Recursive, _} <- Places]),
+        {ok, Scope, Units, [Built || {_, _, Built} <- Places]}
+    else
+        [Dir | _] -> {error, {?MODULE, {home, Dir}}};
         {error, Reason} -> {error, {proctor_run, Reason}}
     end.
 
@@ -114,19 +136,23 @@ homes(State, Root) ->
     Apps = [
         {
             proctor_files:relative(unicode:characters_to_list(rebar_app_info:dir(App)), Root),
-            rebar_app_info:opts(App),
+            {configured, rebar_app_info:opts(App)},
             rebar_app_info:out_dir(App)
         }
      || App <- rebar_state:project_apps(State)
     ],
-    Apps ++ [{".", rebar_state:opts(State), filename:join(rebar_dir:base_dir(State), "extras")}].
+    Compiler = rebar_state:get(State, erlc_compiler, []),
+    Extras = filename:join(rebar_dir:base_dir(State), "extras"),
+    Apps ++ [{".", {always, proplists:get_value(recursive, Compiler, true)}, Extras}].
 
-placed(Dir, [{Home, Opts, Built} | Homes]) ->
+placed(Dir, [{Home, Recursion, Built} | Homes]) ->
     case proctor_files:inside(Dir, Home) of
-        {ok, "."} -> {Dir, false, Built};
-        {ok, Path} -> {Dir, rebar_dir:recursive(Opts, Path), filename:join(Built, Path)};
+        {ok, Path} -> {Dir, recursive(Recursion, Path), filename:join(Built, Path)};
         error -> placed(Dir, Homes)
     end.
+
+recursive({configured, Opts}, Path) -> rebar_dir:recursive(Opts, Path);
+recursive({always, Recursive}, _Path) -> Recursive.
 
 resolved(Suite, Defaults) ->
     case [Unit || Unit <- Defaults, filename:basename(Unit) =:= Suite] of

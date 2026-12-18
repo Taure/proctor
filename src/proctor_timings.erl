@@ -9,7 +9,7 @@ to be committed, so that every job of a commit splits by the same numbers.
 
 -include_lib("kernel/include/file.hrl").
 
--export([load/1, save/2, append/4, known/2, merge/4]).
+-export([load/1, save/2, save/3, append/4, known/2, merge/4]).
 
 -define(LIMIT, 1048576).
 
@@ -37,16 +37,17 @@ load(File) ->
 -doc "Writes a timings file, sorted by kind and unit.".
 -spec save(file:filename_all(), timings()) -> ok | {error, term()}.
 save(File, Timings) ->
+    save(File, draft(File), Timings).
+
+-doc false.
+-spec save(file:filename_all(), file:filename_all(), timings()) -> ok | {error, term()}.
+save(File, Draft, Timings) ->
     Lines = [line(Kind, Unit, Millis) || {Kind, Unit} := Millis <- maps:iterator(Timings, ordered)],
-    Draft = draft(File),
     maybe
         ok ?= filelib:ensure_dir(File),
-        ok ?= written(Draft, Lines),
-        ok ?= file:rename(Draft, File)
-    else
-        {error, _} = Error ->
-            _ = file:delete(Draft),
-            Error
+        {ok, Device} ?= file:open(Draft, [write, exclusive, raw, binary]),
+        ok ?= discarded(stored(Device, Lines), Draft),
+        discarded(file:rename(Draft, File), Draft)
     end.
 
 -doc "Adds one measurement to the end of a timings file.".
@@ -85,15 +86,19 @@ draft(File) ->
         io_lib:format("~ts.~ts.~b.tmp", [File, os:getpid(), erlang:unique_integer([positive])])
     ).
 
-written(Draft, Lines) ->
-    case file:open(Draft, [write, exclusive, raw, binary]) of
-        {ok, Device} ->
-            Result = file:write(Device, Lines),
-            _ = file:close(Device),
-            Result;
-        {error, _} = Error ->
-            Error
+stored(Device, Lines) ->
+    Written = file:write(Device, Lines),
+    Closed = file:close(Device),
+    case Written of
+        ok -> Closed;
+        {error, _} -> Written
     end.
+
+discarded(ok, _Draft) ->
+    ok;
+discarded({error, _} = Error, Draft) ->
+    _ = file:delete(Draft),
+    Error.
 
 read(File) ->
     case file:read_file(File) of

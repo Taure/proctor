@@ -14,6 +14,7 @@
     ct_refused/1,
     ct_spare/1,
     ct_umbrella/1,
+    ct_flat/1,
     ct_dir/1,
     ct_dep/1,
     ct_nested/1,
@@ -43,6 +44,7 @@ groups() ->
             ct_refused,
             ct_spare,
             ct_umbrella,
+            ct_flat,
             ct_dir,
             ct_dep,
             ct_nested,
@@ -211,7 +213,11 @@ ct_refused(Config) ->
         {["--spec", "test/all.spec"], "proctor cannot split a test spec"},
         {["--retry"], "proctor does not take --retry"},
         {["--suite", "a_SUITE", "--dir", "test,itest"], "Only a single directory"},
-        {["--suite", "test/a\nb_SUITE"], "cannot hold a comma or a control character"}
+        {["--suite", "test/a\nb_SUITE"], "cannot hold a comma or a control character"},
+        {["--suite", "test/a\x{7F}b_SUITE"], "cannot hold a comma or a control character"},
+        {["--dir", "."], "the root of an app or of the project"},
+        {["--record", "--group", "fast"], "does not take --record with --group or --case"},
+        {["--record", "--case", "run"], "does not take --record with --group or --case"}
     ],
     [] = [
         Args
@@ -238,9 +244,14 @@ ct_umbrella(Config) ->
     {0, First} = proctor(Dir, ["ct", "--shard", "1/2"]),
     {0, Second} = proctor(Dir, ["ct", "--shard", "2/2"]),
     {0, Plain} = rebar3(Dir, ["ct"]),
-    Suites = [~"apps/cart/test/cart_SUITE", ~"apps/stock/test/stock_SUITE", ~"test/shop_SUITE"],
+    Suites = [
+        ~"apps/cart/test/cart_SUITE",
+        ~"apps/stock/test/stock_SUITE",
+        ~"test/shop_SUITE",
+        ~"test/sub/deep_SUITE"
+    ],
     ?assertEqual(Suites, chosen(Output)),
-    ?assertEqual(3, passed(Plain)),
+    ?assertEqual(4, passed(Plain)),
     ?assertEqual(passed(Plain), passed(Output)),
     ?assertEqual(passed(Plain), passed(First) + passed(Second)),
     ?assertEqual(Suites, lists:sort(chosen(First) ++ chosen(Second))),
@@ -249,6 +260,17 @@ ct_umbrella(Config) ->
         [{ct, unicode:characters_to_list(Suite)} || Suite <- Suites],
         lists:sort(maps:keys(Timings))
     ).
+
+ct_flat(Config) ->
+    Dir = dir(Config),
+    {0, Output} = proctor(Dir, ["ct"]),
+    {0, Plain} = rebar3(Dir, ["ct"]),
+    ?assertEqual(
+        [~"apps/cart/test/cart_SUITE", ~"apps/stock/test/stock_SUITE", ~"test/shop_SUITE"],
+        chosen(Output)
+    ),
+    ?assertEqual(3, passed(Plain)),
+    ?assertEqual(passed(Plain), passed(Output)).
 
 ct_dir(Config) ->
     Dir = dir(Config),
@@ -318,8 +340,8 @@ ct_unplanned(Config) ->
     Dir = dir(Config),
     ok = blind(
         Dir,
-        "lists:suffix(\"_SUITE.erl\", basename(File))",
-        "lists:suffix(\"a_SUITE.erl\", basename(File))"
+        "lists:suffix(\"_SUITE.erl\", leaf(File))",
+        "lists:suffix(\"a_SUITE.erl\", leaf(File))"
     ),
     ok = file:write_file(
         filename:join(Dir, "rebar.config"), [config(), ~"{ct_opts, [{dir, \"test\"}]}.\n"]
@@ -488,6 +510,10 @@ project(ct_failed) ->
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
         "test/b_SUITE.erl" => suite("b_SUITE", "ok = failed")
     };
+project(ct_flat) ->
+    (project(ct_umbrella))#{
+        "rebar.config" => [config(), ~"{erlc_compiler, [{recursive, false}]}.\n"]
+    };
 project(ct_umbrella) ->
     #{
         "rebar.config" => config(),
@@ -497,7 +523,9 @@ project(ct_umbrella) ->
         "apps/stock/src/stock.app.src" => app("stock"),
         "apps/stock/src/stock.erl" => module("stock", "total(X) -> X + 1."),
         "apps/stock/test/stock_SUITE.erl" => suite("stock_SUITE", "3 = stock:total(2)"),
-        "test/shop_SUITE.erl" => suite("shop_SUITE", "7 = cart:total(2) + stock:total(2)")
+        "apps/cart/test/sub/inner_SUITE.erl" => suite("inner_SUITE", "ok"),
+        "test/shop_SUITE.erl" => suite("shop_SUITE", "7 = cart:total(2) + stock:total(2)"),
+        "test/sub/deep_SUITE.erl" => suite("deep_SUITE", "ok")
     };
 project(ct_dir) ->
     (base())#{
