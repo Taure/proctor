@@ -21,6 +21,22 @@ measured_test() ->
     ?assert(Inside >= 20 andalso Inside =< Millis),
     ?assertEqual(State, Ended).
 
+skipped_test() ->
+    File = file("cth_skipped"),
+    {ok, State} = proctor_cth:init(id, File),
+    Skip = {skip, off},
+    Save = {skip_and_save, off, []},
+    {config, One} = proctor_cth:pre_init_per_suite(a_SUITE, config, State),
+    {Skip, Ended} = proctor_cth:post_init_per_suite(a_SUITE, config, Skip, One),
+    {config, Two} = proctor_cth:pre_init_per_suite(b_SUITE, config, Ended),
+    {Save, Ended} = proctor_cth:post_init_per_suite(b_SUITE, config, Save, Two),
+    {config, Three} = proctor_cth:pre_init_per_suite(c_SUITE, config, Ended),
+    ?assertEqual({[], Three}, proctor_cth:post_init_per_suite(c_SUITE, config, [], Three)),
+    ?assertEqual(State, Ended),
+    {ok, Timings} = proctor_timings:load(File),
+    ?assertEqual([{ct, "a_SUITE"}, {ct, "b_SUITE"}], lists:sort(maps:keys(Timings))),
+    ?assertMatch({ok, #{{ct, "a_SUITE"} := {_, 0, 0}}}, proctor_timings:detail(File)).
+
 opaque_test() ->
     {ok, State} = proctor_cth:init(id, file("cth_opaque")),
     ?assertEqual({config, State}, proctor_cth:pre_init_per_testcase(a_SUITE, run, config, State)),

@@ -7,6 +7,7 @@
     ct_cover/1,
     ct_balance/1,
     ct_record/1,
+    ct_skipped/1,
     ct_narrowed/1,
     ct_selectors/1,
     ct_expect/1,
@@ -41,6 +42,7 @@ groups() ->
             ct_cover,
             ct_balance,
             ct_record,
+            ct_skipped,
             ct_narrowed,
             ct_selectors,
             ct_expect,
@@ -130,6 +132,18 @@ ct_record(Config) ->
     ),
     ?assertEqual(5, map_size(Timings)),
     ?assert(maps:get({ct, "test/a_SUITE"}, Timings) >= 300).
+
+%% A suite that skips itself in init_per_suite still takes its time on every
+%% run, and the time it had before it was switched off must not stay.
+ct_skipped(Config) ->
+    Dir = dir(Config),
+    File = filename:join(Dir, "proctor.timings"),
+    ok = file:write_file(File, ~"ct test/a_SUITE 10\nct test/off_SUITE 77777\n"),
+    {0, Output} = proctor(Dir, ["ct", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Output, "recorded 2 of 2 suites in proctor.timings")),
+    {ok, Timings} = proctor_timings:load(File),
+    ?assertEqual(2, map_size(Timings)),
+    ?assert(maps:get({ct, "test/off_SUITE"}, Timings) < 5000).
 
 ct_narrowed(Config) ->
     Dir = dir(Config),
@@ -597,6 +611,15 @@ private([_ | Config]) -> private(Config).
 dir([{dir, Dir} | _]) -> Dir;
 dir([_ | Config]) -> dir(Config).
 
+project(ct_skipped) ->
+    (base())#{
+        "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
+        "test/off_SUITE.erl" => [
+            ~"-module(off_SUITE).\n-export([all/0, init_per_suite/1, end_per_suite/1, run/1]).\n",
+            ~"all() -> [run].\ninit_per_suite(_Config) -> {skip, off}.\n",
+            ~"end_per_suite(_Config) -> ok.\nrun(_Config) -> ok.\n"
+        ]
+    };
 project(ct_failed) ->
     (base())#{
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
