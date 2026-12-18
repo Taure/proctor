@@ -48,6 +48,59 @@ unstarted_test() ->
     ),
     ?assertEqual({ok, #{}}, proctor_timings:load(File)).
 
+seeded_test() ->
+    Cases = [one, two, three, four, five, six],
+    Groups = [
+        {loose, [], Cases},
+        {strict, [sequence], Cases},
+        {own, [{shuffle, {1, 2, 3}}], Cases},
+        {outer, [parallel], [{inner, [], Cases}, {held, [shuffle], Cases}, {group, loose}]},
+        odd
+    ],
+    ?assertEqual(Groups, proctor_cth:post_groups(a_SUITE, Groups)),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, Groups)),
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_seeded"), seed => 7}),
+    [Loose, Strict, Own, {outer, [parallel], Outer}, odd] = proctor_cth:post_groups(
+        a_SUITE, Groups
+    ),
+    Inner = {inner, [], proctor_order:shuffle(Cases, 7, {a_SUITE, inner})},
+    ?assertEqual({loose, [], proctor_order:shuffle(Cases, 7, {a_SUITE, loose})}, Loose),
+    ?assertNotEqual({loose, [], Cases}, Loose),
+    ?assertEqual({strict, [sequence], Cases}, Strict),
+    ?assertEqual({own, [{shuffle, {1, 2, 3}}], Cases}, Own),
+    ?assertEqual(
+        proctor_order:shuffle(
+            [Inner, {held, [shuffle], Cases}, {group, loose}], 7, {a_SUITE, outer}
+        ),
+        Outer
+    ),
+    All = Cases ++ [{group, loose}, {testcase, one, [{repeat, 2}]}],
+    ?assertEqual(proctor_order:shuffle(All, 7, a_SUITE), proctor_cth:post_all(a_SUITE, All, [])),
+    ?assertNotEqual(All, proctor_cth:post_all(a_SUITE, All, [])),
+    ?assertNotEqual(
+        proctor_cth:post_all(a_SUITE, All, []), proctor_cth:post_all(b_SUITE, All, [])
+    ),
+    ?assertEqual({skip, off}, proctor_cth:post_all(a_SUITE, {skip, off}, [])),
+    ok = proctor_cth:terminate(State),
+    ?assertEqual(Groups, proctor_cth:post_groups(a_SUITE, Groups)),
+    ?assertEqual(All, proctor_cth:post_all(a_SUITE, All, [])).
+
+%% A run that never ended leaves its seed behind. The next one drops it.
+left_test() ->
+    Cases = [one, two, three, four, five, six],
+    {ok, _} = proctor_cth:init(id, #{file => file("cth_left"), seed => 7}),
+    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    {ok, State} = proctor_cth:init(id, file("cth_left")),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ok = proctor_cth:terminate(State).
+
+unseeded_test() ->
+    Cases = [one, two, three, four, five, six],
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_unseeded")}),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}])),
+    ?assertEqual(ok, proctor_cth:terminate(State)).
+
 file(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
     ok = filelib:ensure_dir(File),

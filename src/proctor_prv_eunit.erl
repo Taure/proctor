@@ -55,6 +55,7 @@ run(run, #{chosen := Chosen, record := Record, times := Times} = Run, State) ->
     ),
     Result = rebar_prv_eunit:do(Narrowed),
     ok = proctor_run:times(Run, Measured),
+    ok = proctor_run:replay(Run, Result),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= complete(Run, State),

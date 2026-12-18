@@ -62,18 +62,19 @@ format_error(dirs) ->
 
 run(skip, _Run, _Built, _Options, State) ->
     {ok, State};
-run(run, #{chosen := Chosen, record := Record, times := Times} = Run, Built, Options, State) ->
+run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
     Narrowed = rebar_state:command_parsed_args(
         rebar_state:set(
-            State, ct_opts, hooked(Record orelse Times, Measured, without([suite, dir], Options))
+            State, ct_opts, hooked(Run, Measured, without([suite, dir], Options))
         ),
         {[Suites | without([suite, dir], Args)], Rest}
     ),
     Result = rebar_prv_common_test:do(Narrowed),
     ok = proctor_run:times(Run, Measured),
+    ok = proctor_run:replay(Run, Result),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
@@ -191,11 +192,16 @@ names(Names) ->
 name(Name) when is_atom(Name) -> atom_to_list(Name);
 name(Name) -> Name.
 
-hooked(false, _Measured, Options) ->
+hooked(#{record := false, times := false, seed := undefined}, _Measured, Options) ->
     Options;
-hooked(true, Measured, Options) ->
+hooked(#{seed := undefined}, Measured, Options) ->
+    hook(Measured, Options);
+hooked(#{seed := Seed}, Measured, Options) ->
+    hook(#{file => Measured, seed => Seed}, Options).
+
+hook(Setting, Options) ->
     Hooks = proplists:get_value(ct_hooks, Options, []),
-    lists:keystore(ct_hooks, 1, Options, {ct_hooks, Hooks ++ [{proctor_cth, Measured}]}).
+    lists:keystore(ct_hooks, 1, Options, {ct_hooks, Hooks ++ [{proctor_cth, Setting}]}).
 
 without(Keys, Options) ->
     [Option || Option <- Options, not lists:member(key(Option), Keys)].

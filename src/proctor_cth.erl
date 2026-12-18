@@ -11,9 +11,19 @@ the rest of the run time is suite and group setup. A suite whose
 run that skips it. A test case is given the `proctor_started` key in its
 config. `rebar3 proctor ct --record` installs
 the hook on its own.
+
+With `{ct_hooks, [{proctor_cth, #{file => File, seed => Seed}}]}` the hook
+also runs the test cases of each suite in the order that
+`proctor_order:shuffle/3` makes of the seed, in `all/0` and inside each group.
+A group with the `sequence` or `shuffle` property keeps its own order. The
+seed is kept for the run in a persistent term, since Common Test hands no
+state to the callbacks that see the test cases, so one run in a node can be
+shuffled at a time. Give the hook as a start option: named in `suite/0` it
+starts after Common Test has read the test cases of that suite.
 """.
 
--export([init/2, pre_init_per_suite/3, post_end_per_suite/4, on_tc_skip/4]).
+-export([init/2, terminate/1, post_groups/2, post_all/3]).
+-export([pre_init_per_suite/3, post_end_per_suite/4, on_tc_skip/4]).
 -export([pre_init_per_testcase/4, post_end_per_testcase/5]).
 
 -type state() :: #{
@@ -21,10 +31,43 @@ the hook on its own.
     started := #{module() => {integer(), counters:counters_ref()}}
 }.
 
+-define(SEED, {?MODULE, seed}).
+
+-type tests() :: [term()] | {skip, term()}.
+
+-type options() ::
+    file:filename_all() | #{file := file:filename_all(), seed => proctor_order:seed()}.
+
 -doc false.
--spec init(term(), file:filename_all()) -> {ok, state()}.
-init(_Id, File) ->
-    {ok, #{file => File, started => #{}}}.
+-spec init(term(), options()) -> {ok, state()}.
+init(_Id, #{file := File} = Options) ->
+    ok = seeded(maps:get(seed, Options, undefined)),
+    {ok, #{file => File, started => #{}}};
+init(Id, File) ->
+    init(Id, #{file => File}).
+
+-doc false.
+-spec terminate(state()) -> ok.
+terminate(_State) ->
+    seeded(undefined).
+
+-doc false.
+-spec post_groups(module(), [term()]) -> [term()].
+post_groups(Suite, Groups) ->
+    case seed() of
+        undefined -> Groups;
+        Seed -> [group(Group, Suite, Seed) || Group <- Groups]
+    end.
+
+-doc false.
+-spec post_all(module(), tests(), [term()]) -> tests().
+post_all(Suite, Tests, _Groups) when is_list(Tests) ->
+    case seed() of
+        undefined -> Tests;
+        Seed -> proctor_order:shuffle(Tests, Seed, Suite)
+    end;
+post_all(_Suite, Skip, _Groups) ->
+    Skip.
 
 -doc false.
 -spec pre_init_per_suite(module(), Config, state()) -> {Config, state()}.
@@ -76,6 +119,31 @@ measured(Suite, #{file := File, started := Started} = State) ->
         #{} ->
             State
     end.
+
+group({Name, Properties, Members}, Suite, Seed) when is_list(Properties), is_list(Members) ->
+    Inner = [group(Member, Suite, Seed) || Member <- Members],
+    case ordered(Properties) of
+        true -> {Name, Properties, Inner};
+        false -> {Name, Properties, proctor_order:shuffle(Inner, Seed, {Suite, Name})}
+    end;
+group(Member, _Suite, _Seed) ->
+    Member.
+
+seeded(undefined) ->
+    _ = persistent_term:erase(?SEED),
+    ok;
+seeded(Seed) ->
+    persistent_term:put(?SEED, Seed).
+
+-spec seed() -> proctor_order:seed() | undefined.
+seed() ->
+    case persistent_term:get(?SEED, undefined) of
+        Seed when is_integer(Seed), Seed >= 0 -> Seed;
+        _ -> undefined
+    end.
+
+ordered(Properties) ->
+    lists:member(sequence, Properties) orelse proplists:is_defined(shuffle, Properties).
 
 begun(Config) when is_list(Config) -> proplists:get_value(proctor_started, Config);
 begun(_Config) -> undefined.
