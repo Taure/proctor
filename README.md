@@ -141,6 +141,9 @@ eunit cart 310
 ```
 
 - `--record` writes only when the run passed.
+- A suite that `init_per_suite` skips is recorded with the short time the skip
+  took, so a suite switched off there leaves the plan's sums. One that `all/0`
+  skips or empties is not measured and keeps the time it had.
 - `--record` with `--shard` updates the units of that shard and keeps the rest.
 - Units that no longer exist are dropped on the next `--record` of the whole
   project. A run narrowed with `--suite`, `--dir`, `--module` or by `ct_opts`

@@ -21,6 +21,18 @@ measured_test() ->
     ?assert(Inside >= 20 andalso Inside =< Millis),
     ?assertEqual(State, Ended).
 
+skipped_test() ->
+    File = file("cth_skipped"),
+    {ok, State} = proctor_cth:init(id, File),
+    {config, Started} = proctor_cth:pre_init_per_suite(a_SUITE, config, State),
+    ?assertEqual(Started, proctor_cth:on_tc_skip(a_SUITE, run, {tc_user_skip, off}, Started)),
+    Ended = proctor_cth:on_tc_skip(a_SUITE, end_per_suite, {tc_user_skip, off}, Started),
+    ?assertEqual(State, Ended),
+    ?assertEqual({ok, Ended}, proctor_cth:post_end_per_suite(a_SUITE, config, ok, Ended)),
+    {ok, Timings} = proctor_timings:load(File),
+    ?assertEqual([{ct, "a_SUITE"}], maps:keys(Timings)),
+    ?assertMatch({ok, #{{ct, "a_SUITE"} := {_, 0, 0}}}, proctor_timings:detail(File)).
+
 opaque_test() ->
     {ok, State} = proctor_cth:init(id, file("cth_opaque")),
     ?assertEqual({config, State}, proctor_cth:pre_init_per_testcase(a_SUITE, run, config, State)),
