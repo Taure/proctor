@@ -59,7 +59,9 @@ flaky marking, a quarantine list, and coverage-based test selection.
 
 ## Releases
 
-- Every `fix:` or `feat:` merge to `main` is tagged by the `release` job and
-  published to Hex by the `hex-publish` job, through a Hex workload identity
-  that names this repository, `ci.yml` and the `release` environment.
+- `ci.yml` runs on pull requests. `release.yml` runs on every push to `main`:
+  the same checks, then the `release` job tags a `fix:` or `feat:` merge and
+  the `hex-publish` job publishes it to Hex.
+- The Hex workload identity names this repository, `release.yml` and the
+  `release` environment. Moving those jobs to another file breaks publishing.
 - Nobody runs `rebar3 hex publish` by hand. The version comes from the tag.
