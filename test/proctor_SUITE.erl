@@ -25,6 +25,7 @@
     eunit_parity/1,
     eunit_paired/1,
     eunit_twice/1,
+    eunit_times/1,
     eunit_record/1,
     eunit_failed/1,
     eunit_unplanned/1,
@@ -58,6 +59,7 @@ groups() ->
             eunit_parity,
             eunit_paired,
             eunit_twice,
+            eunit_times,
             eunit_record,
             eunit_failed,
             eunit_unplanned,
@@ -492,6 +494,27 @@ eunit_twice(Config) ->
     ?assertEqual(passed(Plain), passed(Whole)),
     ?assertEqual(passed(Plain), passed(First) + passed(Second)).
 
+eunit_times(Config) ->
+    Dir = dir(Config),
+    {0, Modules} = proctor(Dir, ["eunit", "--times"]),
+    {0, Suites} = proctor(Dir, ["ct", "--times"]),
+    {0, Listing} = proctor(Dir, ["eunit", "--times", "--plan"]),
+    ok = file:write_file(
+        filename:join(Dir, "test/price_tests.erl"),
+        tests("price_tests", ["bad_test() -> ?assertEqual(1, 2)."])
+    ),
+    {1, Failed} = proctor(Dir, ["eunit", "--times"]),
+    Header = "5 modules ran for \\d+\\.\\ds, \\d+\\.\\ds of it outside the tests",
+    Row = "\\ds +\\d+\\.\\ds +\\d+\\.\\ds +2  ",
+    ?assertMatch({match, _}, re:run(Modules, Header)),
+    ?assertMatch({match, _}, re:run(Modules, Row ++ "cart\\n")),
+    ?assertMatch({match, _}, re:run(Modules, Row ++ "stock\\n")),
+    ?assertMatch({match, _}, re:run(Suites, "1 suites ran for")),
+    ?assertMatch({match, _}, re:run(Suites, " +1  shop_SUITE\\n")),
+    ?assertEqual(nomatch, re:run(Listing, "ran for")),
+    ?assertMatch({match, _}, re:run(Failed, Header)),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
+
 eunit_record(Config) ->
     Dir = dir(Config),
     File = filename:join(Dir, "proctor.timings"),
@@ -678,6 +701,7 @@ project(eunit_parity) ->
     };
 project(Case) when
     Case =:= eunit_cover;
+    Case =:= eunit_times;
     Case =:= eunit_record;
     Case =:= eunit_refused;
     Case =:= eunit_failed;

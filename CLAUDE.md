@@ -8,7 +8,9 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor_plan`, `proctor_timings`: pure. Planning and the timings file. No
   rebar3 calls belong here; other build tools use these two modules.
 - `proctor_cth`, `proctor_listener`: measure suites and EUnit modules while
-  they run. They write the timings line format through `proctor_timings`.
+  they run. They write the timings line format through `proctor_timings`:
+  the run time, and beside it the time inside tests and the number of tests,
+  which `--times` reports.
 - `proctor_files`: finds suites and modules on disk, and lists what was
   compiled for the check after a run.
 - `proctor`, `proctor_prv_ct`, `proctor_prv_eunit`, `proctor_run`: the rebar3

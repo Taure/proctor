@@ -49,6 +49,22 @@ Both commands take the options of `rebar3 ct` and `rebar3 eunit`. With
 fails the job when its own plan id is another one. The id is short: it catches
 jobs that disagree by accident and is no protection against tampering.
 
+`--times` prints, after the run, where the time went: for the ten slowest
+suites or modules, the run time, the part spent inside tests, the rest, and
+the number of tests.
+
+```
+===> proctor: 362 modules ran for 7m 31s, 5m 39s of it outside the tests
+      run   in tests    outside      tests
+   3m 37s       0.5s     3m 37s        107  lobby_api
+   1m 18s     1m 2s      15.8s         60  match_server
+```
+
+The rest is setup and cleanup: fixtures in EUnit, `init_per_suite` and
+`init_per_group` in Common Test. A module that spends minutes there and less
+than a second in its tests is slow because of what each test sets up. Test
+cases that run in parallel can add up to more than the run time.
+
 ### GitHub Actions
 
 ```yaml

@@ -1,12 +1,13 @@
 -module(proctor_run).
 -moduledoc false.
 
--export([options/1, timings/1, plan/4, announce/1, measured/2, complete/2, record/3]).
+-export([options/1, timings/1, plan/4, announce/1, measured/2, times/2, complete/2, record/3]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
 
 -define(TIMINGS, "proctor.timings").
+-define(SLOWEST, 10).
 
 -type scope() :: all | named.
 
@@ -24,7 +25,8 @@
     file := file:filename(),
     timings := proctor_timings:timings(),
     listing := boolean(),
-    record := boolean()
+    record := boolean(),
+    times := boolean()
 }.
 
 -spec options(string()) -> [tuple()].
@@ -34,6 +36,9 @@ options(Noun) ->
             "The shard to run, as Index/Count, such as 2/4. Default: 1/1."},
         {record, undefined, "record", boolean,
             "Write the measured " ++ Noun ++ " times to the timings file when the run passes."},
+        {times, undefined, "times", boolean,
+            "After the run, print for the slowest " ++ Noun ++
+                "s the run time and how much of it was inside tests."},
         {plan, undefined, "plan", boolean, "Print every shard and the plan id, and run nothing."},
         {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
     ].
@@ -75,7 +80,8 @@ plan(Kind, Units, Scope, State) ->
             file => File,
             timings => Timings,
             listing => proplists:get_value(plan, Args, false) =:= true,
-            record => proplists:get_value(record, Args, false) =:= true
+            record => proplists:get_value(record, Args, false) =:= true,
+            times => proplists:get_value(times, Args, false) =:= true
         }}
     end.
 
@@ -107,8 +113,33 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
 measured(Kind, State) ->
     File = filename:join([rebar_dir:base_dir(State), "proctor", atom_to_list(Kind) ++ ".measured"]),
     ok = filelib:ensure_dir(File),
-    _ = file:delete(File),
+    ok = proctor_timings:clear(File),
     File.
+
+-spec times(run(), file:filename()) -> ok.
+times(#{times := false}, _Measured) ->
+    ok;
+times(#{kind := Kind}, Measured) ->
+    case proctor_timings:detail(Measured) of
+        {ok, Detail} when map_size(Detail) > 0 ->
+            Rows = lists:reverse(
+                lists:sort([
+                    {Wall, Unit, Inside, Tests}
+                 || {_, Unit} := {Wall, Inside, Tests} <- Detail
+                ])
+            ),
+            rebar_api:info("proctor: ~b ~ts ran for ~ts, ~ts of it outside the tests", [
+                length(Rows),
+                noun(Kind),
+                brief(lists:sum([Wall || {Wall, _, _, _} <- Rows])),
+                brief(lists:sum([outside(Wall, Inside) || {Wall, _, Inside, _} <- Rows]))
+            ]),
+            rebar_api:console("~ts", [cells(["run", "in tests", "outside", "tests"], "")]),
+            _ = [rebar_api:console("~ts", [row(Row)]) || Row <- lists:sublist(Rows, ?SLOWEST)],
+            rest(length(Rows) - ?SLOWEST, Kind);
+        _ ->
+            rebar_api:info("proctor: no ~ts were measured", [noun(Kind)])
+    end.
 
 -spec complete(run(), {ok, [string()]} | {error, proctor_files:unreadable()}) ->
     ok | {error, {module(), term()}}.
@@ -226,6 +257,20 @@ capped({Millis, [Unit]}, #{count := Count, kind := Kind, timings := Timings}) wh
 capped(_Longest, _Run) ->
     ok.
 
+outside(Wall, Inside) ->
+    max(0, Wall - Inside).
+
+row({Wall, Unit, Inside, Tests}) ->
+    cells([brief(Wall), brief(Inside), brief(outside(Wall, Inside)), integer_to_list(Tests)], Unit).
+
+cells(Cells, Unit) ->
+    [[string:pad(unicode:characters_to_list(Cell), 9, leading), "  "] || Cell <- Cells] ++ [Unit].
+
+rest(More, Kind) when More > 0 ->
+    rebar_api:console("~ts", [io_lib:format("and ~b more ~ts", [More, noun(Kind)])]);
+rest(_More, _Kind) ->
+    ok.
+
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
 planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).
 
@@ -252,6 +297,11 @@ span(Millis) when Millis < 60000 ->
 span(Millis) ->
     Seconds = (Millis + 500) div 1000,
     io_lib:format("~bm ~bs", [Seconds div 60, Seconds rem 60]).
+
+brief(Millis) when Millis < 10000 ->
+    io_lib:format("~.1fs", [Millis / 1000]);
+brief(Millis) ->
+    span(Millis).
 
 named(ct, Unit) -> filename:basename(Unit);
 named(eunit, Unit) -> Unit.
