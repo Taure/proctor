@@ -14,6 +14,8 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor`, `proctor_prv_ct`, `proctor_prv_eunit`, `proctor_run`: the rebar3
   side. They narrow the run with `--suite` or `--module` and hand over to
   rebar3's own `ct` and `eunit` providers.
+- `proctor_prv_merge`: `rebar3 proctor merge`, which joins the timings files
+  that shard jobs recorded. The rule itself is `proctor_timings:combine/2`.
 
 ## Rules
 
@@ -29,6 +31,12 @@ runs into shards of about equal run time, one shard for each CI job.
   with `--dir`. Only an explicit list of suites or modules turns it off.
 - EUnit pairs `M` with `M_tests` only when `M` does not end in `_tests`. Use
   `proctor_files:paired/1` for that rule, nowhere a hand-written suffix.
+- Default EUnit units follow rebar3's own dedupe: a test-directory `M_tests`
+  is left out only when `M` is a source module. Any other pair stays two
+  units, and its tests run twice, as they do under plain `rebar3 eunit`.
+- `proctor_files:modules/4` returns units in rebar3's run order, source
+  modules before test-directory modules. A shard runs in the order of the
+  unit list it was planned from; the plan itself stays sorted by name.
 - Command-line selectors replace the ones in `ct_opts`, as in rebar3.
 - A narrowed run never removes timings of units it did not run.
 - The plan must be a function of unit names and the timings file only. Nothing

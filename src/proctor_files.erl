@@ -29,17 +29,18 @@ suites(Root, Dirs) ->
     {ok, [proctor_plan:unit()]} | {error, unreadable()}.
 modules(Root, Sources, Tests, Pattern) ->
     try
-        Compiled = [
+        Compiled = lists:usort([
             module(File)
          || {Dir, Recursive} <- Sources,
             File <- files(filename:join(Root, Dir), Recursive),
             source(File)
-        ],
-        Matched = [
+        ]),
+        Matched = lists:usort([
             module(File)
          || Dir <- Tests, File <- files(filename:join(Root, Dir), true), matches(File, Pattern)
-        ],
-        {ok, single(lists:usort(Compiled ++ Matched))}
+        ]),
+        Covered = Compiled ++ lists:append([paired(Module) || Module <- Compiled]),
+        {ok, Compiled ++ (Matched -- Covered)}
     catch
         throw:{unreadable, _, _} = Reason -> {error, Reason}
     end.

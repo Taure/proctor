@@ -1,7 +1,8 @@
 -module(proctor_run).
 -moduledoc false.
 
--export([options/1, plan/4, announce/1, measured/2, complete/2, record/3, format_error/1]).
+-export([options/1, timings/1, plan/4, announce/1, measured/2, complete/2, record/3]).
+-export([format_error/1]).
 
 -export_type([run/0, scope/0]).
 
@@ -37,20 +38,29 @@ options(Noun) ->
         {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
     ].
 
+-spec timings(rebar_state:t()) ->
+    {ok, file:filename(), proctor_timings:timings()} | {error, {module(), term()}}.
+timings(State) ->
+    maybe
+        {ok, File} ?= configured(rebar_state:get(State, proctor, [])),
+        {ok, Timings} ?= loaded(File, State),
+        {ok, File, Timings}
+    end.
+
 -spec plan(proctor_timings:kind(), [proctor_plan:unit()], scope(), rebar_state:t()) ->
     {ok, run()} | {error, {module(), term()}}.
 plan(Kind, Units, Scope, State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     maybe
-        {ok, File} ?= configured(rebar_state:get(State, proctor, [])),
         {ok, {Index, Count}} ?= shard(proplists:get_value(shard, Args, "1/1")),
         ok ?= delimited(Units),
-        {ok, Timings} ?= loaded(File, State),
+        {ok, File, Timings} ?= timings(State),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
         Weights = proctor_plan:weights(Units, Known),
         Plan = proctor_plan:split(Weights, Count),
         Digest = proctor_plan:digest(Plan),
         ok ?= expected(proplists:get_value(expect, Args), Digest),
+        Shard = lists:nth(Index, Plan),
         {ok, #{
             kind => Kind,
             scope => Scope,
@@ -58,7 +68,7 @@ plan(Kind, Units, Scope, State) ->
             count => Count,
             units => Units,
             plan => Plan,
-            chosen => lists:nth(Index, Plan),
+            chosen => [Unit || Unit <- Units, lists:member(Unit, Shard)],
             weights => Weights,
             timed => map_size(Known),
             digest => Digest,
@@ -76,6 +86,7 @@ announce(#{listing := true, plan := Plan, count := Count} = Run) ->
         length(Units), noun(Kind), Count, estimate(Units, Run)
     ]),
     listed(Plan, 1, Count, Weights),
+    capped(lists:max([{total(Shard, Weights), Shard} || Shard <- Plan]), Run),
     rebar_api:info("proctor: plan ~ts", [Digest]),
     skip;
 announce(#{units := [], kind := Kind}) ->
@@ -203,6 +214,17 @@ listed([Units | Plan], Index, Count, Weights) ->
         Index, Count, length(Units), span(total(Units, Weights)), lists:join(", ", Units)
     ]),
     listed(Plan, Index + 1, Count, Weights).
+
+capped({Millis, [Unit]}, #{count := Count, kind := Kind, timings := Timings}) when
+    Count > 1, is_map_key({Kind, Unit}, Timings)
+->
+    rebar_api:info(
+        "proctor: ~ts takes ~ts and is the longest shard on its own. "
+        "More shards will not shorten the run",
+        [Unit, span(Millis)]
+    );
+capped(_Longest, _Run) ->
+    ok.
 
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
 planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).

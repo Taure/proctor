@@ -9,7 +9,7 @@ to be committed, so that every job of a commit splits by the same numbers.
 
 -include_lib("kernel/include/file.hrl").
 
--export([load/1, save/2, save/3, append/4, known/2, merge/4]).
+-export([load/1, save/2, save/3, append/4, known/2, merge/4, combine/2]).
 
 -define(LIMIT, 1048576).
 
@@ -77,6 +77,26 @@ merge(Kind, Units, Measured, Timings) ->
             Found =/= Kind orelse lists:member(Unit, Units)
         },
     maps:merge(Kept, #{{Kind, Unit} => Millis || Unit := Millis <- Measured}).
+
+-doc """
+Joins timings files that separate jobs recorded from the same `Base`.
+
+A timing that a job changed or added wins over the one in `Base`, and the
+last job in the list wins when two of them changed the same unit. A unit that
+a job dropped is dropped, unless another job measured it.
+""".
+-spec combine(timings(), [timings()]) -> timings().
+combine(Base, Recorded) ->
+    Changed = maps:from_list([
+        {Key, Millis}
+     || Timings <- Recorded, Key := Millis <- Timings, maps:get(Key, Base, none) =/= Millis
+    ]),
+    Kept =
+        #{
+            Key => Millis
+         || Key := Millis <- Base, [] =:= [Key || Timings <- Recorded, not is_map_key(Key, Timings)]
+        },
+    maps:merge(Kept, Changed).
 
 line(Kind, Unit, Millis) ->
     unicode:characters_to_binary([atom_to_list(Kind), $\s, Unit, $\s, integer_to_list(Millis), $\n]).

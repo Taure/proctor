@@ -59,9 +59,23 @@ modules_test() ->
     Root = project("modules"),
     ?assertEqual(
         {ok, [
-            "cart", "gram", "helper", "lex", "nested_tests", "price_tests", "shop_SUITE", "stock"
+            "cart", "gram", "lex", "stock", "helper", "nested_tests", "price_tests", "shop_SUITE"
         ]},
         proctor_files:modules(Root, [{"src", true}], ["test", "missing"], ?PATTERN)
+    ).
+
+modules_twice_test() ->
+    Root = tree("twice", [
+        "src/cart.erl",
+        "src/stock.erl",
+        "src/stock_tests.erl",
+        "test/cart_tests.erl",
+        "test/helper.erl",
+        "test/helper_tests.erl"
+    ]),
+    ?assertEqual(
+        {ok, ["cart", "stock", "stock_tests", "helper", "helper_tests"]},
+        proctor_files:modules(Root, [{"src", true}], ["test"], ?PATTERN)
     ).
 
 modules_flat_test() ->
