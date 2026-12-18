@@ -1,7 +1,8 @@
 -module(proctor_run).
 -moduledoc false.
 
--export([options/1, timings/1, plan/4, announce/1, measured/2, times/2, complete/2, record/3]).
+-export([options/1, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
+-export([complete/2, record/3]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -26,7 +27,8 @@
     timings := proctor_timings:timings(),
     listing := boolean(),
     record := boolean(),
-    times := boolean()
+    times := boolean(),
+    seed := undefined | proctor_order:seed()
 }.
 
 -spec options(string()) -> [tuple()].
@@ -39,6 +41,9 @@ options(Noun) ->
         {times, undefined, "times", boolean,
             "After the run, print for the slowest " ++ Noun ++
                 "s the run time and how much of it was inside tests."},
+        {seed, undefined, "seed", string,
+            "Run in the random order that this seed gives. "
+            "The word random picks a seed and prints it."},
         {plan, undefined, "plan", boolean, "Print every shard and the plan id, and run nothing."},
         {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
     ].
@@ -58,6 +63,7 @@ plan(Kind, Units, Scope, State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     maybe
         {ok, {Index, Count}} ?= shard(proplists:get_value(shard, Args, "1/1")),
+        {ok, Seed} ?= seed(proplists:get_value(seed, Args)),
         ok ?= delimited(Units),
         {ok, File, Timings} ?= timings(State),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
@@ -73,7 +79,7 @@ plan(Kind, Units, Scope, State) ->
             count => Count,
             units => Units,
             plan => Plan,
-            chosen => [Unit || Unit <- Units, lists:member(Unit, Shard)],
+            chosen => ordered([Unit || Unit <- Units, lists:member(Unit, Shard)], Seed, Kind),
             weights => Weights,
             timed => map_size(Known),
             digest => Digest,
@@ -81,7 +87,8 @@ plan(Kind, Units, Scope, State) ->
             timings => Timings,
             listing => proplists:get_value(plan, Args, false) =:= true,
             record => proplists:get_value(record, Args, false) =:= true,
-            times => proplists:get_value(times, Args, false) =:= true
+            times => proplists:get_value(times, Args, false) =:= true,
+            seed => Seed
         }}
     end.
 
@@ -106,6 +113,7 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
     rebar_api:info("proctor: shard ~b/~b, ~b of ~b ~ts, ~ts, plan ~ts", [
         Index, Count, length(Chosen), length(Units), noun(Kind), estimate(Chosen, Run), Digest
     ]),
+    ok = seeded(Run),
     rebar_api:info("proctor: running ~ts", [lists:join(", ", Chosen)]),
     run.
 
@@ -140,6 +148,12 @@ times(#{kind := Kind}, Measured) ->
         _ ->
             rebar_api:info("proctor: no ~ts were measured", [noun(Kind)])
     end.
+
+-spec replay(run(), {ok, term()} | {error, term()}) -> ok.
+replay(#{seed := Seed}, {error, _}) when is_integer(Seed) ->
+    rebar_api:info("proctor: this run failed in the order of --seed ~b", [Seed]);
+replay(_Run, _Result) ->
+    ok.
 
 -spec complete(run(), {ok, [string()]} | {error, proctor_files:unreadable()}) ->
     ok | {error, {module(), term()}}.
@@ -180,6 +194,8 @@ format_error({shard, Value}) ->
         "such as 2/4. Got ~ts",
         [Value]
     );
+format_error({seed, Value}) ->
+    io_lib:format("--seed takes a whole number from 0 to 4294967295, or random. Got ~0tp", [Value]);
 format_error({name, Unit}) ->
     io_lib:format("Cannot run ~0tp: a name cannot hold a comma or a control character", [Unit]);
 format_error({timings, File, Reason}) ->
@@ -214,6 +230,23 @@ shard(Value) ->
         {ok, Shard} -> {ok, Shard};
         error -> {error, {?MODULE, {shard, Value}}}
     end.
+
+seed(undefined) ->
+    {ok, undefined};
+seed(Value) ->
+    case proctor_order:seed(Value) of
+        {ok, random} -> {ok, proctor_order:pick()};
+        {ok, Seed} -> {ok, Seed};
+        error -> {error, {?MODULE, {seed, Value}}}
+    end.
+
+ordered(Units, undefined, _Kind) -> Units;
+ordered(Units, Seed, Kind) -> proctor_order:shuffle(Units, Seed, Kind).
+
+seeded(#{seed := undefined}) ->
+    ok;
+seeded(#{seed := Seed}) ->
+    rebar_api:info("proctor: random order, repeat it with --seed ~b", [Seed]).
 
 delimited(Units) ->
     case

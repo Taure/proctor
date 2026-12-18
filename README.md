@@ -65,6 +65,28 @@ The rest is setup and cleanup: fixtures in EUnit, `init_per_suite` and
 than a second in its tests is slow because of what each test sets up. Test
 cases that run in parallel can add up to more than the run time.
 
+`--seed` runs in a random order: the suites or modules of the shard, and in
+Common Test the test cases of each suite, in `all/0` and inside each group.
+`--seed random` picks a seed and prints it. `--seed 4711` repeats that order.
+
+```
+===> proctor: random order, repeat it with --seed 4711
+```
+
+A run that fails prints the seed once more at its end.
+
+A test that passes only when another one ran before it fails sooner or later,
+and the seed brings the failure back. Two suites, or two test cases, keep
+their order towards each other under one seed whatever else runs, so the
+failure is still there with `--suite` and the same seed. The seed does not
+move a suite to another shard.
+
+A group with the `sequence` property keeps its order, and so does a group
+with its own `shuffle`. Put test cases that have to run in order in such a
+group. A group has its place under its name, so it stays there when its test
+cases change. Test cases named with `--case` run in the order given. The
+tests inside an EUnit module run in the order of the module.
+
 ### GitHub Actions
 
 ```yaml
@@ -216,6 +238,9 @@ measurement file of your choice. The lines have the timings format, with the
 module name as the unit (`ct lobby_SUITE 8412`). Do not point them at the
 committed timings file: map the names to your units and write the result with
 `proctor_timings:merge/4` and `proctor_timings:save/2`.
+
+`{proctor_cth, #{file => File, seed => 4711}}` also runs the test cases of
+each suite in the order of that seed, which is `proctor_order:shuffle/3`.
 
 ```erlang
 {ok, Timings} = proctor_timings:load("proctor.timings"),

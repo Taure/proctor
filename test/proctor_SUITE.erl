@@ -22,6 +22,9 @@
     ct_unplanned/1,
     ct_capped/1,
     ct_merge/1,
+    ct_seed/1,
+    ct_seed_shards/1,
+    eunit_seed/1,
     eunit_cover/1,
     eunit_parity/1,
     eunit_paired/1,
@@ -57,6 +60,9 @@ groups() ->
             ct_unplanned,
             ct_capped,
             ct_merge,
+            ct_seed,
+            ct_seed_shards,
+            eunit_seed,
             eunit_cover,
             eunit_parity,
             eunit_paired,
@@ -436,6 +442,87 @@ ct_merge(Config) ->
     ?assertNotEqual(nomatch, string:find(Missing, "missing or holds no timings")),
     ?assertNotEqual(nomatch, string:find(Merged, "merged 2 files into proctor.timings")).
 
+%% One seed gives one order of suites and of the test cases in each of them,
+%% whatever else runs, and the plan does not move with it.
+ct_seed(Config) ->
+    Dir = dir(Config),
+    Suites = [~"test/a_SUITE", ~"test/b_SUITE", ~"test/c_SUITE"],
+    {0, Plain} = proctor(Dir, ["ct"]),
+    Sorted = trace(Dir),
+    {0, Seeded} = proctor(Dir, ["ct", "--seed", "7"]),
+    Shuffled = trace(Dir),
+    {0, Narrowed} = proctor(Dir, ["ct", "--seed", "7", "--suite", "b_SUITE"]),
+    Alone = trace(Dir),
+    {0, Picked} = proctor(Dir, ["ct", "--seed", "random", "--suite", "b_SUITE"]),
+    ?assertEqual(Suites, chosen(Plain)),
+    ?assertEqual(
+        lists:append([expected(Suite, in_file) || Suite <- [a_SUITE, b_SUITE, c_SUITE]]), Sorted
+    ),
+    ?assertEqual([~"test/c_SUITE", ~"test/a_SUITE", ~"test/b_SUITE"], chosen(Seeded)),
+    ?assertEqual(
+        lists:append([expected(Suite, 7) || Suite <- [c_SUITE, a_SUITE, b_SUITE]]), Shuffled
+    ),
+    ?assertNotEqual(expected(a_SUITE, in_file), expected(a_SUITE, 7)),
+    ?assertEqual(digest(Plain), digest(Seeded)),
+    ?assertEqual(passed(Plain), passed(Seeded)),
+    ?assertNotEqual(nomatch, string:find(Seeded, "repeat it with --seed 7")),
+    ?assertEqual(nomatch, string:find(Plain, "--seed")),
+    ?assertEqual(expected(b_SUITE, 7), Alone),
+    ?assertEqual(digest(Narrowed), digest(Picked)),
+    {match, [<<Seed/binary>>]} = re:run(Picked, "repeat it with --seed (\\d+)", [
+        {capture, all_but_first, binary}
+    ]),
+    ?assertEqual(expected(b_SUITE, binary_to_integer(Seed)), trace(Dir)),
+    ok = file:write_file(filename:join(Dir, "test/z_SUITE.erl"), suite("z_SUITE", "ok = failed")),
+    {1, Failed} = proctor(Dir, ["ct", "--seed", "7", "--suite", "z_SUITE"]),
+    ?assertNotEqual(nomatch, string:find(Failed, "this run failed in the order of --seed 7")),
+    ?assert(refused(proctor(Dir, ["ct", "--seed", "soon"]), "--seed takes a whole number")).
+
+%% The seed moves no suite to another shard.
+ct_seed_shards(Config) ->
+    Dir = dir(Config),
+    Shards = [
+        {
+            proctor(Dir, ["ct", "--shard", Shard]),
+            proctor(Dir, ["ct", "--shard", Shard, "--seed", "7"])
+        }
+     || Shard <- ["1/2", "2/2"]
+    ],
+    [
+        begin
+            ?assertEqual(lists:sort(chosen(Plain)), lists:sort(chosen(Seeded))),
+            ?assertEqual(digest(Plain), digest(Seeded)),
+            ?assertEqual(passed(Plain), passed(Seeded))
+        end
+     || {{0, Plain}, {0, Seeded}} <- Shards
+    ],
+    ?assertEqual(2, length([ok || {{0, _}, {0, _}} <- Shards])),
+    ?assertEqual(
+        [~"test/a_SUITE", ~"test/b_SUITE", ~"test/c_SUITE"],
+        lists:sort(lists:append([chosen(Seeded) || {_, {0, Seeded}} <- Shards]))
+    ).
+
+eunit_seed(Config) ->
+    Dir = dir(Config),
+    Units = [~"a", ~"b", ~"c", ~"cart", ~"d"],
+    {0, Plain} = proctor(Dir, ["eunit"]),
+    Sorted = trace(Dir),
+    {0, Seeded} = proctor(Dir, ["eunit", "--seed", "7"]),
+    Shuffled = trace(Dir),
+    Order = [
+        list_to_binary(Unit)
+     || Unit <- proctor_order:shuffle([binary_to_list(Unit) || Unit <- Units], 7, eunit)
+    ],
+    ?assertEqual(Units, chosen(Plain)),
+    ?assertEqual([~"a_tests", ~"b_tests", ~"c_tests", ~"d_tests"], Sorted),
+    ?assertEqual(Order, chosen(Seeded)),
+    ?assertEqual([<<Unit/binary, "_tests">> || Unit <- Order, Unit =/= ~"cart"], Shuffled),
+    ?assertNotEqual(Sorted, Shuffled),
+    ?assertEqual(digest(Plain), digest(Seeded)),
+    ?assertEqual(passed(Plain), passed(Seeded)),
+    ?assertNotEqual(nomatch, string:find(Seeded, "repeat it with --seed 7")),
+    ?assert(refused(proctor(Dir, ["eunit", "--seed", "-1"]), "--seed takes a whole number")).
+
 eunit_cover(Config) ->
     Dir = dir(Config),
     {0, First} = proctor(Dir, ["eunit", "--shard", "1/2"]),
@@ -611,6 +698,22 @@ private([_ | Config]) -> private(Config).
 dir([{dir, Dir} | _]) -> Dir;
 dir([_ | Config]) -> dir(Config).
 
+project(Case) when Case =:= ct_seed; Case =:= ct_seed_shards ->
+    (base())#{
+        "test/a_SUITE.erl" => tracing("a_SUITE"),
+        "test/b_SUITE.erl" => tracing("b_SUITE"),
+        "test/c_SUITE.erl" => tracing("c_SUITE")
+    };
+project(eunit_seed) ->
+    Names = ["a", "b", "c", "d"],
+    Noted = "noted_test() -> " ++ note("atom_to_binary(?MODULE)"),
+    Sources = #{"src/" ++ Name ++ ".erl" => module(Name, "total(X) -> X.") || Name <- Names},
+    Tests =
+        #{
+            "test/" ++ Name ++ "_tests.erl" => tests(Name ++ "_tests", [Noted])
+         || Name <- Names
+        },
+    maps:merge(base(), maps:merge(Sources, Tests));
 project(ct_skipped) ->
     (base())#{
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
@@ -787,6 +890,74 @@ suite(Name, Body) ->
         "-module(~ts).\n-export([all/0, run/1]).\nall() -> [run].\nrun(_Config) -> ~ts.\n",
         [Name, Body]
     ).
+
+tracing(Name) ->
+    Cases = [
+        one,
+        two,
+        three,
+        four,
+        five,
+        six,
+        seven,
+        eight,
+        nine,
+        ten,
+        eleven,
+        twelve,
+        thirteen,
+        fourteen,
+        fifteen,
+        sixteen
+    ],
+    io_lib:format(
+        "-module(~ts).\n-export([all/0, groups/0]).\n-export([~ts]).\n"
+        "all() -> [one, two, three, four, {group, loose}, {group, strict}, "
+        "{group, made, [sequence]}].\n"
+        "groups() -> [{loose, [], [five, six, seven, eight]}, "
+        "{strict, [sequence], [nine, ten, eleven, twelve]}, "
+        "{made, [], [thirteen, fourteen, fifteen, sixteen]}].\n~ts",
+        [
+            Name,
+            lists:join(", ", [io_lib:format("~ts/1", [Case]) || Case <- Cases]),
+            [
+                io_lib:format("~ts(_Config) -> ~ts\n", [
+                    Case, note(io_lib:format("\"~ts ~ts\"", [Name, Case]))
+                ])
+             || Case <- Cases
+            ]
+        ]
+    ).
+
+note(Line) ->
+    io_lib:format(
+        "file:write_file(filename:join(hd(string:split(code:which(?MODULE), \"/_build/\", trailing)), "
+        "\"trace.log\"), [~ts, $\\n], [append]).",
+        [Line]
+    ).
+
+expected(Suite, Seed) ->
+    Groups = #{
+        {group, loose} => order([five, six, seven, eight], Seed, {Suite, loose}),
+        {group, strict} => [nine, ten, eleven, twelve],
+        {group, made} => [thirteen, fourteen, fifteen, sixteen]
+    },
+    All = order(
+        [one, two, three, four, {group, loose}, {group, strict}, {group, made}], Seed, Suite
+    ),
+    [
+        iolist_to_binary(io_lib:format("~ts ~ts", [Suite, Case]))
+     || Entry <- All, Case <- maps:get(Entry, Groups, [Entry])
+    ].
+
+order(Items, in_file, _Scope) -> Items;
+order(Items, Seed, Scope) -> proctor_order:shuffle(Items, Seed, Scope).
+
+trace(Dir) ->
+    File = filename:join(Dir, "trace.log"),
+    {ok, Content} = file:read_file(File),
+    ok = file:delete(File),
+    binary:split(Content, ~"\n", [global, trim_all]).
 
 inline(Name) ->
     io_lib:format(

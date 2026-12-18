@@ -7,6 +7,8 @@ runs into shards of about equal run time, one shard for each CI job.
 
 - `proctor_plan`, `proctor_timings`: pure. Planning and the timings file. No
   rebar3 calls belong here; other build tools use these two modules.
+- `proctor_order`: pure. The random order of a seed, for units and for the
+  test cases of a suite.
 - `proctor_cth`, `proctor_listener`: measure suites and EUnit modules while
   they run. They write the timings line format through `proctor_timings`:
   the run time, and beside it the time inside tests and the number of tests,
@@ -39,6 +41,15 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor_files:modules/4` returns units in rebar3's run order, source
   modules before test-directory modules. A shard runs in the order of the
   unit list it was planned from; the plan itself stays sorted by name.
+- `--seed` changes the order inside a shard and nothing else. The seed never
+  reaches the plan or its id. The order of a seed is a function of the seed,
+  the scope and the item (`erlang:phash2/2`), so it may not change between
+  releases: users write seeds down. `proctor_order_tests` pins it. In a suite
+  the item is the name of the test case or of the group (`proctor_cth:key/1`),
+  never the members or properties of a group.
+- `proctor_cth` keeps the seed in a persistent term, because `post_all/3` and
+  `post_groups/2` get no hook state. The term names the `ct_util_server` of
+  the run and the hook that put it there.
 - Command-line selectors replace the ones in `ct_opts`, as in rebar3.
 - A narrowed run never removes timings of units it did not run.
 - The plan must be a function of unit names and the timings file only. Nothing
