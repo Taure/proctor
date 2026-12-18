@@ -15,6 +15,7 @@ the hook on its own.
 With `{ct_hooks, [{proctor_cth, #{file => File, seed => Seed}}]}` the hook
 also runs the test cases of each suite in the order that
 `proctor_order:shuffle/3` makes of the seed, in `all/0` and inside each group.
+A group has its place under its name, whatever its members are.
 A group with the `sequence` or `shuffle` property keeps its own order, also
 when `all/0` gives it that property. A test specification that does so is not
 seen. The seed is kept for the run in a persistent term, since Common Test
@@ -30,7 +31,7 @@ it starts after Common Test has read the test cases of that suite.
 -type state() :: #{
     file := file:filename_all(),
     started := #{module() => {integer(), counters:counters_ref()}},
-    seed := proctor_order:seed() | undefined
+    token := reference() | undefined
 }.
 
 -define(SEED, {?MODULE, seed}).
@@ -43,17 +44,18 @@ it starts after Common Test has read the test cases of that suite.
 -doc false.
 -spec init(term(), options()) -> {ok, state()}.
 init(_Id, #{file := File} = Options) ->
-    Seed = maps:get(seed, Options, undefined),
-    ok = seeded(Seed),
-    {ok, #{file => File, started => #{}, seed => Seed}};
-init(Id, File) when not is_map(File) ->
+    Token = seeded(maps:get(seed, Options, undefined)),
+    {ok, #{file => File, started => #{}, token => Token}};
+init(Id, File) when is_binary(File) ->
+    init(Id, #{file => File});
+init(Id, [Char | _] = File) when is_integer(Char) ->
     init(Id, #{file => File}).
 
 -doc false.
 -spec terminate(state()) -> ok.
-terminate(#{seed := Seed}) ->
+terminate(#{token := Token}) ->
     case persistent_term:get(?SEED, undefined) of
-        {Seed, _Run} ->
+        {_Seed, _Run, Token} ->
             _ = persistent_term:erase(?SEED),
             ok;
         _ ->
@@ -62,7 +64,7 @@ terminate(#{seed := Seed}) ->
 
 -doc false.
 -spec post_groups(module(), term()) -> term().
-post_groups(Suite, Groups) when is_list(Groups) ->
+post_groups(Suite, [_ | _] = Groups) ->
     case seed() of
         undefined ->
             Groups;
@@ -78,7 +80,7 @@ post_groups(_Suite, Groups) ->
 post_all(Suite, Tests, _Groups) when is_list(Tests) ->
     case seed() of
         undefined -> Tests;
-        Seed -> proctor_order:shuffle(Tests, Seed, Suite)
+        Seed -> shuffled(Tests, Seed, Suite)
     end;
 post_all(_Suite, Skip, _Groups) ->
     Skip.
@@ -140,10 +142,25 @@ group({Name, Properties, Members}, Suite, Seed, Held) when
     Inner = [group(Member, Suite, Seed, Held) || Member <- Members],
     case ordered(Properties) orelse lists:member(Name, Held) of
         true -> {Name, Properties, Inner};
-        false -> {Name, Properties, proctor_order:shuffle(Inner, Seed, {Suite, Name})}
+        false -> {Name, Properties, shuffled(Inner, Seed, {Suite, Name})}
     end;
+group({Name, Members}, Suite, Seed, Held) when is_list(Members) ->
+    group({Name, [], Members}, Suite, Seed, Held);
 group(Member, _Suite, _Seed, _Held) ->
     Member.
+
+%% A group has its place under its name, a test case under its own, so that
+%% neither moves when the members or the properties of a group change.
+shuffled(Items, Seed, Scope) ->
+    proctor_order:keyed([{key(Item), Item} || Item <- Items], Seed, Scope).
+
+key({testcase, Case, _Repeat}) when is_atom(Case) -> Case;
+key({group, Name}) when is_atom(Name) -> {group, Name};
+key({group, Name, _Properties}) -> {group, Name};
+key({group, Name, _Properties, _Subs}) -> {group, Name};
+key({Name, Properties, Members}) when is_list(Properties), is_list(Members) -> {group, Name};
+key({Name, Members}) when is_list(Members) -> {group, Name};
+key(Item) -> Item.
 
 %% all/0 can give a group other properties than groups/0 did, and Common Test
 %% applies them after post_groups/2 has run.
@@ -178,17 +195,28 @@ holds(Name, Properties) when is_list(Properties) -> [Name || ordered(Properties)
 holds(_Name, _Properties) -> [].
 
 %% A run of Common Test has its own ct_util_server, so the seed that a run
-%% left behind is not taken for the seed of the next one.
+%% left behind is not taken for the seed of the next one. The first hook of a
+%% run to bring a seed owns it, and only that hook removes it: one named in
+%% suite/0 as well ends with its suite.
+-spec seeded(term()) -> reference() | undefined.
 seeded(undefined) ->
-    ok;
+    undefined;
 seeded(Seed) when is_integer(Seed), Seed >= 0 ->
-    persistent_term:put(?SEED, {Seed, whereis(ct_util_server)}).
+    Run = whereis(ct_util_server),
+    case persistent_term:get(?SEED, undefined) of
+        {_Seed, Run, _Token} ->
+            undefined;
+        _ ->
+            Token = make_ref(),
+            ok = persistent_term:put(?SEED, {Seed, Run, Token}),
+            Token
+    end.
 
 -spec seed() -> proctor_order:seed() | undefined.
 seed() ->
     Run = whereis(ct_util_server),
     case persistent_term:get(?SEED, undefined) of
-        {Seed, Run} when is_integer(Seed), Seed >= 0 -> Seed;
+        {Seed, Run, _Token} when is_integer(Seed), Seed >= 0 -> Seed;
         _ -> undefined
     end.
 

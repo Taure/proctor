@@ -49,6 +49,19 @@ spread_test() ->
         proctor_order:shuffle(?CASES, 7, a_SUITE), proctor_order:shuffle(?CASES, 7, b_SUITE)
     ).
 
+%% A pair has its place by its key, whatever the item is.
+keyed_test() ->
+    Keys = [one, two, three, four, {group, five}],
+    Order = proctor_order:shuffle(Keys, 7, a_SUITE),
+    ?assertEqual(
+        Order, proctor_order:keyed([{Key, Key} || Key <- Keys], 7, a_SUITE)
+    ),
+    ?assertEqual(
+        [{item, Key} || Key <- Order],
+        proctor_order:keyed([{Key, {item, Key}} || Key <- Keys], 7, a_SUITE)
+    ),
+    ?assertEqual([], proctor_order:keyed([], 7, a_SUITE)).
+
 %% Leaving items out does not move the others past each other.
 subset_test() ->
     [

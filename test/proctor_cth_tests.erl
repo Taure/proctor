@@ -57,27 +57,43 @@ seeded_test() ->
         {strict, [sequence], Cases},
         {own, [{shuffle, {1, 2, 3}}], Cases},
         {outer, [parallel], [{inner, [], Cases}, {held, [shuffle], Cases}, {group, loose}]},
+        {short, Cases},
         odd
     ],
     ?assertEqual(Groups, proctor_cth:post_groups(a_SUITE, Groups)),
     ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, Groups)),
     {ok, State} = proctor_cth:init(id, #{file => file("cth_seeded"), seed => 7}),
-    [Loose, Strict, Own, {outer, [parallel], Outer}, odd] = proctor_cth:post_groups(
-        a_SUITE, Groups
-    ),
-    Inner = {inner, [], proctor_order:shuffle(Cases, 7, {a_SUITE, inner})},
+    [Loose, Strict, Own, {outer, [parallel], Outer}, Short, odd] =
+        proctor_cth:post_groups(a_SUITE, Groups),
     ?assertEqual({loose, [], proctor_order:shuffle(Cases, 7, {a_SUITE, loose})}, Loose),
     ?assertNotEqual({loose, [], Cases}, Loose),
     ?assertEqual({strict, [sequence], Cases}, Strict),
     ?assertEqual({own, [{shuffle, {1, 2, 3}}], Cases}, Own),
+    ?assertEqual({short, [], proctor_order:shuffle(Cases, 7, {a_SUITE, short})}, Short),
+    Members = #{
+        {group, inner} => {inner, [], proctor_order:shuffle(Cases, 7, {a_SUITE, inner})},
+        {group, held} => {held, [shuffle], Cases},
+        {group, loose} => {group, loose}
+    },
     ?assertEqual(
-        proctor_order:shuffle(
-            [Inner, {held, [shuffle], Cases}, {group, loose}], 7, {a_SUITE, outer}
-        ),
+        [
+            maps:get(Key, Members)
+         || Key <- proctor_order:shuffle(maps:keys(Members), 7, {a_SUITE, outer})
+        ],
         Outer
     ),
-    All = Cases ++ [{group, loose}, {testcase, one, [{repeat, 2}]}],
-    ?assertEqual(proctor_order:shuffle(All, 7, a_SUITE), proctor_cth:post_all(a_SUITE, All, [])),
+    Repeated = {testcase, seven, [{repeat, 2}]},
+    All = Cases ++ [{group, loose}, Repeated],
+    ?assertEqual(
+        [
+            case Test of
+                seven -> Repeated;
+                _ -> Test
+            end
+         || Test <- proctor_order:shuffle(Cases ++ [{group, loose}, seven], 7, a_SUITE)
+        ],
+        proctor_cth:post_all(a_SUITE, All, [])
+    ),
     ?assertNotEqual(All, proctor_cth:post_all(a_SUITE, All, [])),
     ?assertNotEqual(
         proctor_cth:post_all(a_SUITE, All, []), proctor_cth:post_all(b_SUITE, All, [])
@@ -87,6 +103,68 @@ seeded_test() ->
     ?assertEqual(Groups, proctor_cth:post_groups(a_SUITE, Groups)),
     ?assertEqual(All, proctor_cth:post_all(a_SUITE, All, [])).
 
+%% A group stays where it is among the others when its members or its
+%% properties change: a seed written down still gives the order it gave.
+named_test() ->
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_named"), seed => 7}),
+    Places = [
+        members(Group)
+     || Group <- [
+            {inner, [sequence], [seven]},
+            {inner, [sequence], [seven, eight]},
+            {inner, [], [seven, eight]},
+            {inner, [seven, eight]},
+            {group, inner}
+        ]
+    ],
+    ?assertMatch([_], lists:usort(Places)),
+    [Listed | _] =
+        Orders = [
+            listed(Group)
+         || Group <- [
+                {group, inner},
+                {group, inner, []},
+                {group, inner, [sequence]},
+                {group, inner, default, [{deep, [parallel]}]}
+            ]
+        ],
+    ?assertMatch([_], lists:usort(Orders)),
+    ?assertNotEqual(inner, lists:last(Listed)),
+    ok = proctor_cth:terminate(State).
+
+members(Group) ->
+    Cases = [one, two, three, four, five, six],
+    [{outer, [], [_ | _] = Members}] =
+        proctor_cth:post_groups(a_SUITE, [{outer, [], Cases ++ [Group]}]),
+    [name(Member) || Member <- Members].
+
+listed(Group) ->
+    [_ | _] = Tests = proctor_cth:post_all(a_SUITE, [one, two, three, four, five, six, Group], []),
+    [name(Test) || Test <- Tests].
+
+name({group, Name}) -> Name;
+name({group, Name, _}) -> Name;
+name({group, Name, _, _}) -> Name;
+name({Name, _, _}) -> Name;
+name(Case) -> Case.
+
+zero_test() ->
+    Cases = [one, two, three, four, five, six],
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_zero"), seed => 0}),
+    ?assertEqual(
+        proctor_order:shuffle(Cases, 0, a_SUITE), proctor_cth:post_all(a_SUITE, Cases, [])
+    ),
+    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ok = proctor_cth:terminate(State),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
+
+unseeded_test() ->
+    Cases = [one, two, three, four, five, six],
+    {ok, State} = proctor_cth:init(id, #{file => file("cth_unseeded")}),
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}])),
+    ?assertEqual(ok, proctor_cth:terminate(State)).
+
 %% all/0 of this module makes a sequence of one group and hands another one
 %% a shuffle of its own, as a suite can.
 overridden_test() ->
@@ -95,7 +173,7 @@ overridden_test() ->
         {made, [], Cases},
         {own, [], Cases},
         {loose, [], Cases},
-        {outer, [], [{deep, [], Cases}, {deeper, [parallel], Cases}]}
+        {outer, [], [{deep, [], Cases}, {deeper, [parallel], [{deepest, [], Cases}]}]}
     ],
     {ok, State} = proctor_cth:init(id, #{file => file("cth_overridden"), seed => 7}),
     [Made, Own, Loose, {outer, [], [_, _] = Outer}] = proctor_cth:post_groups(?MODULE, Groups),
@@ -103,7 +181,8 @@ overridden_test() ->
     ?assertEqual({own, [], Cases}, Own),
     ?assertEqual({loose, [], proctor_order:shuffle(Cases, 7, {?MODULE, loose})}, Loose),
     ?assertEqual(
-        lists:sort([{deep, [], Cases}, {deeper, [parallel], Cases}]), lists:sort(Outer)
+        lists:sort([{deep, [], Cases}, {deeper, [parallel], [{deepest, [], Cases}]}]),
+        lists:sort(Outer)
     ),
     ok = proctor_cth:terminate(State).
 
@@ -112,24 +191,27 @@ all() ->
         {group, made, [sequence]},
         {group, own, [{shuffle, {1, 2, 3}}]},
         {group, loose, default},
-        {group, outer, [], [{deep, [sequence]}, {deeper, [parallel], [{deepest, [shuffle]}]}]},
-        {group, deeper, [sequence]}
+        {group, outer, [], [{deep, [sequence]}, {deeper, [parallel], [{deepest, [shuffle]}]}]}
     ].
 
-%% Two of these hooks in one run: the one without a seed leaves the seed of
-%% the other alone, at its start and at its end.
+%% Several of these hooks in one run. The first to bring a seed owns it: one
+%% without a seed, and one that a suite names with a seed of its own, leave
+%% it alone at their start and at their end.
 shared_test() ->
     Cases = [one, two, three, four, five, six],
+    Shuffled = proctor_order:shuffle(Cases, 7, a_SUITE),
     {ok, Seeded} = proctor_cth:init(id, #{file => file("cth_shared"), seed => 7}),
     {ok, Plain} = proctor_cth:init(id, file("cth_shared_plain")),
-    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    {ok, Late} = proctor_cth:init(id, #{file => file("cth_shared_late"), seed => 9}),
+    ?assertEqual(Shuffled, proctor_cth:post_all(a_SUITE, Cases, [])),
     ok = proctor_cth:terminate(Plain),
-    ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+    ok = proctor_cth:terminate(Late),
+    ?assertEqual(Shuffled, proctor_cth:post_all(a_SUITE, Cases, [])),
     ok = proctor_cth:terminate(Seeded),
     ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
 
 %% A run that never ended leaves its seed behind. The next run of Common Test
-%% has another ct_util_server and does not take it.
+%% has another ct_util_server: it does not take that seed and may bring one.
 left_test() ->
     Cases = [one, two, three, four, five, six],
     {ok, State} = proctor_cth:init(id, #{file => file("cth_left"), seed => 7}),
@@ -142,12 +224,20 @@ left_test() ->
     true = register(ct_util_server, Next),
     try
         ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
-        ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}]))
+        ?assertEqual([{loose, [], Cases}], proctor_cth:post_groups(a_SUITE, [{loose, [], Cases}])),
+        {ok, Later} = proctor_cth:init(id, #{file => file("cth_left_later"), seed => 9}),
+        ?assertEqual(
+            proctor_order:shuffle(Cases, 9, a_SUITE), proctor_cth:post_all(a_SUITE, Cases, [])
+        ),
+        ok = proctor_cth:terminate(State),
+        ?assertNotEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])),
+        ok = proctor_cth:terminate(Later),
+        ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, []))
     after
         true = unregister(ct_util_server),
         Next ! stop
     end,
-    ok = proctor_cth:terminate(State).
+    ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
 
 refused_test() ->
     File = file("cth_refused"),
@@ -155,7 +245,9 @@ refused_test() ->
     %% Common Test hands over whatever a suite or a config file says.
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{seed => 7}])),
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, seed => "7"}])),
-    ?assertEqual(groups, proctor_cth:post_groups(a_SUITE, groups)).
+    ?assertError(function_clause, apply(proctor_cth, init, [id, [{file, File}, {seed, 7}]])),
+    ?assertEqual(groups, proctor_cth:post_groups(a_SUITE, groups)),
+    ?assertEqual([], proctor_cth:post_groups(a_SUITE, [])).
 
 file(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),

@@ -73,6 +73,8 @@ Common Test the test cases of each suite, in `all/0` and inside each group.
 ===> proctor: random order, repeat it with --seed 4711
 ```
 
+A run that fails prints the seed once more at its end.
+
 A test that passes only when another one ran before it fails sooner or later,
 and the seed brings the failure back. Two suites, or two test cases, keep
 their order towards each other under one seed whatever else runs, so the
@@ -81,7 +83,9 @@ move a suite to another shard.
 
 A group with the `sequence` property keeps its order, and so does a group
 with its own `shuffle`. Put test cases that have to run in order in such a
-group. The tests inside an EUnit module run in the order of the module.
+group. A group has its place under its name, so it stays there when its test
+cases change. Test cases named with `--case` run in the order given. The
+tests inside an EUnit module run in the order of the module.
 
 ### GitHub Actions
 

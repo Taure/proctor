@@ -12,7 +12,7 @@ The scope keeps apart lists that share items, such as the test cases of two
 suites.
 """.
 
--export([seed/1, pick/0, shuffle/3]).
+-export([seed/1, pick/0, shuffle/3, keyed/3]).
 
 -export_type([seed/0]).
 
@@ -40,5 +40,14 @@ pick() ->
 -doc "The items in the order that the seed gives them within the scope.".
 -spec shuffle([Item], seed(), term()) -> [Item].
 shuffle(Items, Seed, Scope) ->
-    Keyed = [{erlang:phash2({Seed, Scope, Item}, ?RANGE), Item} || Item <- Items],
-    [Item || {_, Item} <- lists:keysort(1, Keyed)].
+    keyed([{Item, Item} || Item <- Items], Seed, Scope).
+
+-doc """
+The items of `{Key, Item}` pairs in the order that the seed gives their keys
+within the scope. An item that changes keeps its place as long as its key
+stays, such as a group under its name.
+""".
+-spec keyed([{term(), Item}], seed(), term()) -> [Item].
+keyed(Pairs, Seed, Scope) ->
+    Placed = [{erlang:phash2({Seed, Scope, Key}, ?RANGE), Item} || {Key, Item} <- Pairs],
+    [Item || {_, Item} <- lists:keysort(1, Placed)].
