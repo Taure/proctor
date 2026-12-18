@@ -4,12 +4,20 @@ A Common Test hook that measures how long each suite takes.
 
 Add it with `{ct_hooks, [{proctor_cth, File}]}`. Each finished suite adds a
 line to `File` in the format of `m:proctor_timings`, with the suite module as
-the unit. `rebar3 proctor ct --record` installs it on its own.
+the unit. The time spent in test cases, with their `init_per_testcase` and
+`end_per_testcase`, goes to `File.tests` and their number to `File.count`;
+the rest of the run time is suite and group setup. A test case is given the
+`proctor_started` key in its config. `rebar3 proctor ct --record` installs
+the hook on its own.
 """.
 
 -export([init/2, pre_init_per_suite/3, post_end_per_suite/4]).
+-export([pre_init_per_testcase/4, post_end_per_testcase/5]).
 
--type state() :: #{file := file:filename_all(), started := #{module() => integer()}}.
+-type state() :: #{
+    file := file:filename_all(),
+    started := #{module() => {integer(), counters:counters_ref()}}
+}.
 
 -doc false.
 -spec init(term(), file:filename_all()) -> {ok, state()}.
@@ -19,16 +27,41 @@ init(_Id, File) ->
 -doc false.
 -spec pre_init_per_suite(module(), Config, state()) -> {Config, state()}.
 pre_init_per_suite(Suite, Config, #{started := Started} = State) ->
-    {Config, State#{started := Started#{Suite => erlang:monotonic_time(millisecond)}}}.
+    Meter = counters:new(2, [write_concurrency]),
+    {Config, State#{started := Started#{Suite => {erlang:monotonic_time(millisecond), Meter}}}}.
+
+-doc false.
+-spec pre_init_per_testcase(module(), atom(), Config, state()) -> {Config, state()}.
+pre_init_per_testcase(_Suite, _Case, Config, State) when is_list(Config) ->
+    {[{proctor_started, erlang:monotonic_time(microsecond)} | Config], State};
+pre_init_per_testcase(_Suite, _Case, Config, State) ->
+    {Config, State}.
+
+-doc false.
+-spec post_end_per_testcase(module(), atom(), term(), Return, state()) -> {Return, state()}.
+post_end_per_testcase(Suite, _Case, Config, Return, #{started := Started} = State) ->
+    case {Started, begun(Config)} of
+        {#{Suite := {_, Meter}}, Begun} when is_integer(Begun) ->
+            ok = counters:add(Meter, 1, erlang:monotonic_time(microsecond) - Begun),
+            ok = counters:add(Meter, 2, 1),
+            {Return, State};
+        _ ->
+            {Return, State}
+    end.
 
 -doc false.
 -spec post_end_per_suite(module(), term(), Return, state()) -> {Return, state()}.
 post_end_per_suite(Suite, _Config, Return, #{file := File, started := Started} = State) ->
     case Started of
-        #{Suite := Start} ->
+        #{Suite := {Start, Meter}} ->
             Millis = erlang:monotonic_time(millisecond) - Start,
-            _ = proctor_timings:append(File, ct, atom_to_list(Suite), Millis),
+            Inside = counters:get(Meter, 1) div 1000,
+            Tests = counters:get(Meter, 2),
+            _ = proctor_timings:append(File, ct, atom_to_list(Suite), Millis, Inside, Tests),
             {Return, State#{started := maps:remove(Suite, Started)}};
         #{} ->
             {Return, State}
     end.
+
+begun(Config) when is_list(Config) -> proplists:get_value(proctor_started, Config);
+begun(_Config) -> undefined.

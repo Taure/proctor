@@ -62,16 +62,20 @@ format_error(dirs) ->
 
 run(skip, _Run, _Built, _Options, State) ->
     {ok, State};
-run(run, #{chosen := Chosen, record := Record} = Run, Built, Options, State) ->
+run(run, #{chosen := Chosen, record := Record, times := Times} = Run, Built, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
     Narrowed = rebar_state:command_parsed_args(
-        rebar_state:set(State, ct_opts, hooked(Record, Measured, without([suite, dir], Options))),
+        rebar_state:set(
+            State, ct_opts, hooked(Record orelse Times, Measured, without([suite, dir], Options))
+        ),
         {[Suites | without([suite, dir], Args)], Rest}
     ),
+    Result = rebar_prv_common_test:do(Narrowed),
+    ok = proctor_run:times(Run, Measured),
     maybe
-        {ok, _} = Passed ?= rebar_prv_common_test:do(Narrowed),
+        {ok, _} = Passed ?= Result,
         ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
         ok ?= proctor_run:record(Run, Measured, State),
         Passed

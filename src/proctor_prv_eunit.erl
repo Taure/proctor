@@ -44,17 +44,19 @@ format_error(eunit_tests) ->
 
 run(skip, _Run, State) ->
     {ok, State};
-run(run, #{chosen := Chosen, record := Record} = Run, State) ->
+run(run, #{chosen := Chosen, record := Record, times := Times} = Run, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Modules = {module, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(eunit, State),
-    Options = reported(Record, Measured, Args, rebar_state:get(State, eunit_opts, [])),
+    Options = reported(Record orelse Times, Measured, Args, rebar_state:get(State, eunit_opts, [])),
     Narrowed = rebar_state:command_parsed_args(
         rebar_state:set(State, eunit_opts, Options),
         {lists:keystore(module, 1, Args, Modules), Rest}
     ),
+    Result = rebar_prv_eunit:do(Narrowed),
+    ok = proctor_run:times(Run, Measured),
     maybe
-        {ok, _} = Passed ?= rebar_prv_eunit:do(Narrowed),
+        {ok, _} = Passed ?= Result,
         ok ?= complete(Run, State),
         ok ?= proctor_run:record(Run, Measured, State),
         Passed

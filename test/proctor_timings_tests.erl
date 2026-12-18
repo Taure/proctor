@@ -136,6 +136,22 @@ merge_test() ->
         proctor_timings:merge(ct, ["kept", "slower", "new"], #{"slower" => 30, "new" => 5}, Timings)
     ).
 
+detail_test() ->
+    File = file("detail"),
+    ok = proctor_timings:clear(File),
+    ?assertEqual({ok, #{}}, proctor_timings:detail(File)),
+    ok = proctor_timings:append(File, eunit, "cart", 300, 40, 7),
+    ok = proctor_timings:append(File, ct, "a_SUITE", 20),
+    ?assertEqual(
+        {ok, #{{eunit, "cart"} => {300, 40, 7}, {ct, "a_SUITE"} => {20, 0, 0}}},
+        proctor_timings:detail(File)
+    ),
+    ?assertEqual(
+        {ok, #{{eunit, "cart"} => 300, {ct, "a_SUITE"} => 20}}, proctor_timings:load(File)
+    ),
+    ok = proctor_timings:clear(File),
+    ?assertEqual({ok, #{}}, proctor_timings:detail(File)).
+
 combine_test() ->
     Base = #{{ct, "kept"} => 1, {ct, "gone"} => 2, {ct, "slower"} => 3, {eunit, "kept"} => 4},
     First = #{{ct, "kept"} => 1, {ct, "slower"} => 30, {ct, "new"} => 5, {eunit, "kept"} => 4},
