@@ -24,17 +24,13 @@ measured_test() ->
 skipped_test() ->
     File = file("cth_skipped"),
     {ok, State} = proctor_cth:init(id, File),
-    Skip = {skip, off},
-    Save = {skip_and_save, off, []},
-    {config, One} = proctor_cth:pre_init_per_suite(a_SUITE, config, State),
-    {Skip, Ended} = proctor_cth:post_init_per_suite(a_SUITE, config, Skip, One),
-    {config, Two} = proctor_cth:pre_init_per_suite(b_SUITE, config, Ended),
-    {Save, Ended} = proctor_cth:post_init_per_suite(b_SUITE, config, Save, Two),
-    {config, Three} = proctor_cth:pre_init_per_suite(c_SUITE, config, Ended),
-    ?assertEqual({[], Three}, proctor_cth:post_init_per_suite(c_SUITE, config, [], Three)),
+    {config, Started} = proctor_cth:pre_init_per_suite(a_SUITE, config, State),
+    ?assertEqual(Started, proctor_cth:on_tc_skip(a_SUITE, run, {tc_user_skip, off}, Started)),
+    Ended = proctor_cth:on_tc_skip(a_SUITE, end_per_suite, {tc_user_skip, off}, Started),
     ?assertEqual(State, Ended),
+    ?assertEqual({ok, Ended}, proctor_cth:post_end_per_suite(a_SUITE, config, ok, Ended)),
     {ok, Timings} = proctor_timings:load(File),
-    ?assertEqual([{ct, "a_SUITE"}, {ct, "b_SUITE"}], lists:sort(maps:keys(Timings))),
+    ?assertEqual([{ct, "a_SUITE"}], maps:keys(Timings)),
     ?assertMatch({ok, #{{ct, "a_SUITE"} := {_, 0, 0}}}, proctor_timings:detail(File)).
 
 opaque_test() ->

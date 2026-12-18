@@ -7,12 +7,13 @@ line to `File` in the format of `m:proctor_timings`, with the suite module as
 the unit. The time spent in test cases, with their `init_per_testcase` and
 `end_per_testcase`, goes to `File.tests` and their number to `File.count`;
 the rest of the run time is suite and group setup. A suite whose
-`init_per_suite` skips it is measured as well: it takes that long on every run
-that skips it. A test case is given the `proctor_started` key in its config. `rebar3 proctor ct --record` installs
+`init_per_suite` skips it is measured as well: it takes that long on every
+run that skips it. A test case is given the `proctor_started` key in its
+config. `rebar3 proctor ct --record` installs
 the hook on its own.
 """.
 
--export([init/2, pre_init_per_suite/3, post_init_per_suite/4, post_end_per_suite/4]).
+-export([init/2, pre_init_per_suite/3, post_end_per_suite/4, on_tc_skip/4]).
 -export([pre_init_per_testcase/4, post_end_per_testcase/5]).
 
 -type state() :: #{
@@ -30,20 +31,6 @@ init(_Id, File) ->
 pre_init_per_suite(Suite, Config, #{started := Started} = State) ->
     Meter = counters:new(2, [write_concurrency]),
     {Config, State#{started := Started#{Suite => {erlang:monotonic_time(millisecond), Meter}}}}.
-
-%% Common Test calls no end_per_suite for a suite that skipped itself.
--doc false.
--spec post_init_per_suite(module(), term(), Return, state()) -> {Return, state()}.
-post_init_per_suite(Suite, _Config, Return, State) ->
-    case skips(Return) of
-        true -> {Return, measured(Suite, State)};
-        false -> {Return, State}
-    end.
-
--spec skips(term()) -> boolean().
-skips({skip, _Reason}) -> true;
-skips({skip_and_save, _Reason, _Saved}) -> true;
-skips(_Return) -> false.
 
 -doc false.
 -spec pre_init_per_testcase(module(), atom(), Config, state()) -> {Config, state()}.
@@ -68,6 +55,14 @@ post_end_per_testcase(Suite, _Case, Config, Return, #{started := Started} = Stat
 -spec post_end_per_suite(module(), term(), Return, state()) -> {Return, state()}.
 post_end_per_suite(Suite, _Config, Return, State) ->
     {Return, measured(Suite, State)}.
+
+%% Common Test reports end_per_suite as skipped, and never runs it, after an
+%% init_per_suite that skipped. This is its own word for that, whatever
+%% another hook made of the answer of init_per_suite.
+-doc false.
+-spec on_tc_skip(module(), term(), term(), state()) -> state().
+on_tc_skip(Suite, end_per_suite, _Reason, State) -> measured(Suite, State);
+on_tc_skip(_Suite, _Case, _Reason, State) -> State.
 
 -spec measured(module(), state()) -> state().
 measured(Suite, #{file := File, started := Started} = State) ->
