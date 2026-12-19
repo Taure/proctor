@@ -13,6 +13,8 @@ runs into shards of about equal run time, one shard for each CI job.
   they run. They write the timings line format through `proctor_timings`:
   the run time, and beside it the time inside tests and the number of tests,
   which `--times` reports.
+- `proctor_tags`: pure. Reads the `-tags` attribute of an EUnit source file
+  and decides whether a module runs.
 - `proctor_files`: finds suites and modules on disk, and lists what was
   compiled for the check after a run.
 - `proctor`, `proctor_prv_ct`, `proctor_prv_eunit`, `proctor_run`: the rebar3
@@ -53,6 +55,9 @@ runs into shards of about equal run time, one shard for each CI job.
 - Tags, like the seed, act inside a shard only and never reach the plan or
   its id. They are read from the info functions of test cases and `suite/0`
   at the time Common Test lists the test cases, never from source files.
+  EUnit modules are the exception: the modules to run are chosen before
+  rebar3 compiles them, so `proctor_tags:read/1` reads the `-tags` attribute
+  from the source file. A module is kept or left out whole.
   A tag on the command line is compared as text and never made an atom.
 - Command-line selectors replace the ones in `ct_opts`, as in rebar3.
 - A narrowed run never removes timings of units it did not run.

@@ -21,7 +21,7 @@ init(State) ->
         {desc,
             "Splits the EUnit modules into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 eunit as well."},
-        {opts, proctor_run:options("module") ++ providers:opts(EUnit)}
+        {opts, proctor_run:options("module") ++ proctor_run:tag_options() ++ providers:opts(EUnit)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
@@ -31,14 +31,19 @@ do(State) ->
     maybe
         ok ?= refuse(?SELECTORS, Args),
         ok ?= configured(rebar_state:get(State, eunit_tests, [])),
+        ok ?= recordable(Args),
         {ok, Scope, Units} ?= units(proplists:get_value(module, Args), State),
-        {ok, Run} ?= proctor_run:plan(eunit, Units, Scope, State),
+        {ok, Planned} ?= proctor_run:plan(eunit, Units, Scope, State),
+        {ok, Run} ?= tagged(Planned, State),
         run(proctor_run:announce(Run), Run, State)
     end.
 
 -spec format_error(term()) -> iolist().
 format_error({selector, Key}) ->
     io_lib:format("proctor splits modules only and does not take --~ts. Use rebar3 eunit.", [Key]);
+format_error(record) ->
+    "proctor does not take --record with --only or --exclude: "
+    "the timings would not be those of every module.";
 format_error(eunit_tests) ->
     "proctor cannot split the eunit_tests set in rebar.config. Use rebar3 eunit.".
 
@@ -86,6 +91,17 @@ configured(_) -> {error, {?MODULE, eunit_tests}}.
 
 units(undefined, State) ->
     Root = rebar_dir:root_dir(State),
+    {Sources, Tests} = places(State),
+    case proctor_files:modules(Root, Sources, Tests, pattern(State)) of
+        {ok, Units} -> {ok, all, Units};
+        {error, Reason} -> {error, {proctor_run, Reason}}
+    end;
+units(Modules, _State) ->
+    Named = lists:usort(string:lexemes(Modules, ",")),
+    {ok, named, proctor_files:single(Named)}.
+
+places(State) ->
+    Root = rebar_dir:root_dir(State),
     Apps = rebar_state:project_apps(State),
     Sources = [
         {
@@ -95,16 +111,47 @@ units(undefined, State) ->
      || App <- Apps, Dir <- rebar_dir:src_dirs(rebar_app_info:opts(App), ["src"])
     ],
     Tests = [proctor_files:relative(filename:join(dir(App), "test"), Root) || App <- Apps],
-    Found = proctor_files:modules(
-        Root, lists:usort(Sources), lists:usort(["test" | Tests]), pattern(State)
-    ),
-    case Found of
-        {ok, Units} -> {ok, all, Units};
-        {error, Reason} -> {error, {proctor_run, Reason}}
-    end;
-units(Modules, _State) ->
-    Named = lists:usort(string:lexemes(Modules, ",")),
-    {ok, named, proctor_files:single(Named)}.
+    {lists:usort(Sources), lists:usort(["test" | Tests])}.
+
+recordable(Args) ->
+    Tagged = proplists:is_defined(only, Args) orelse proplists:is_defined(exclude, Args),
+    case proplists:get_value(record, Args, false) =:= true andalso Tagged of
+        true -> {error, {?MODULE, record}};
+        false -> ok
+    end.
+
+%% Tags act inside the shard: a module they leave out is still planned, and
+%% keeps its place and its timing.
+tagged(#{only := [], exclude := []} = Run, _State) ->
+    {ok, Run};
+tagged(#{chosen := Chosen, only := Only, exclude := Exclude, count := Count} = Run, State) ->
+    {Sources, Tests} = places(State),
+    case proctor_files:sources(rebar_dir:root_dir(State), Sources, Tests) of
+        {ok, Located} ->
+            Kept = [
+                Unit
+             || Unit <- Chosen, proctor_tags:runs(tags(Unit, Located), Only, Exclude)
+            ],
+            rebar_api:info("proctor: ~b of ~b modules left out by tag", [
+                length(Chosen) - length(Kept), length(Chosen)
+            ]),
+            case {Kept, Only} of
+                {[], [_ | _]} when Count =:= 1 -> {error, {proctor_run, {unmatched, Only}}};
+                _ -> {ok, Run#{chosen := Kept}}
+            end;
+        {error, Reason} ->
+            {error, {proctor_run, Reason}}
+    end.
+
+tags(Unit, Located) ->
+    Found = [
+        proctor_tags:read(File)
+     || Module <- [Unit | proctor_files:paired(Unit)], File <- maps:get(Module, Located, [])
+    ],
+    case lists:member(malformed, Found) of
+        true -> malformed;
+        false -> lists:usort(lists:append(Found))
+    end.
 
 pattern(State) ->
     rebar_state:get(State, eunit_test_regex, ?PATTERN).

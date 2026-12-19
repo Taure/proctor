@@ -54,10 +54,10 @@ options(Noun) ->
 tag_options() ->
     [
         {only, undefined, "only", string,
-            "Run only the test cases with one of these tags, such as slow,db. "
+            "Run only the test cases or modules with one of these tags, such as slow,db. "
             "Overrides the exclude list in rebar.config for these tags."},
         {exclude, undefined, "exclude", string,
-            "Leave out the test cases with one of these tags, besides those in the "
+            "Leave out the test cases or modules with one of these tags, besides those in the "
             "exclude list in rebar.config."}
     ].
 
@@ -79,7 +79,7 @@ plan(Kind, Units, Scope, State) ->
         {ok, Seed} ?= seed(proplists:get_value(seed, Args)),
         ok ?= delimited(Units),
         {ok, File, Timings} ?= timings(State),
-        {ok, Only, Exclude} ?= tagged(Kind, Args, rebar_state:get(State, proctor, [])),
+        {ok, Only, Exclude} ?= tagged(Args, rebar_state:get(State, proctor, [])),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
         Weights = proctor_plan:weights(Units, Known),
         Plan = proctor_plan:split(Weights, Count),
@@ -283,11 +283,10 @@ shard(Value) ->
         error -> {error, {?MODULE, {shard, Value}}}
     end.
 
-%% Tags name test cases of Common Test only. An exclude list in rebar.config
-%% gives way to --only, as a tag asked for by name is meant to run.
-tagged(eunit, _Args, _Config) ->
-    {ok, [], []};
-tagged(ct, Args, Config) ->
+%% Tags name test cases of Common Test and EUnit modules. An exclude list in
+%% rebar.config gives way to --only, as a tag asked for by name is meant to
+%% run.
+tagged(Args, Config) ->
     case picked(Args) of
         true -> {ok, [], []};
         false -> chosen(Args, Config)
@@ -341,16 +340,21 @@ seed(Value) ->
 ordered(Units, undefined, _Kind) -> Units;
 ordered(Units, Seed, Kind) -> proctor_order:shuffle(Units, Seed, Kind).
 
-filtered(#{only := Only, exclude := Exclude}) ->
+filtered(#{only := Only, exclude := Exclude, kind := Kind}) ->
     _ = [
-        rebar_api:info("proctor: only test cases tagged ~ts", [lists:join(", ", Only)])
+        rebar_api:info("proctor: only ~ts tagged ~ts", [items(Kind), lists:join(", ", Only)])
      || Only =/= []
     ],
     _ = [
-        rebar_api:info("proctor: leaving out test cases tagged ~ts", [lists:join(", ", Exclude)])
+        rebar_api:info("proctor: leaving out ~ts tagged ~ts", [
+            items(Kind), lists:join(", ", Exclude)
+        ])
      || Exclude =/= []
     ],
     ok.
+
+items(ct) -> "test cases";
+items(eunit) -> "modules".
 
 seeded(#{seed := undefined}) ->
     ok;
