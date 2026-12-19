@@ -2,6 +2,8 @@
 
 -include_lib("stdlib/include/assert.hrl").
 
+-define(BATCH, 12).
+
 -export([all/0, groups/0, suite/0, init_per_testcase/2, end_per_testcase/2]).
 -export([
     ct_cover/1,
@@ -25,7 +27,11 @@
     ct_seed/1,
     ct_seed_shards/1,
     ct_tags/1,
+    ct_retries/1,
+    ct_retries_failed/1,
     eunit_seed/1,
+    eunit_retries/1,
+    eunit_retries_failed/1,
     eunit_cover/1,
     eunit_parity/1,
     eunit_paired/1,
@@ -37,44 +43,58 @@
     eunit_refused/1
 ]).
 
+% Each test case drives a rebar3 of its own. Run in batches, so that a few
+% of them run at a time and not all, which runs out of memory on a small
+% machine.
 all() ->
-    [{group, project}].
+    [{group, Name} || {Name, _, _} <- groups()].
 
 groups() ->
+    batches(1, [
+        ct_cover,
+        ct_balance,
+        ct_record,
+        ct_skipped,
+        ct_narrowed,
+        ct_selectors,
+        ct_expect,
+        ct_failed,
+        ct_refused,
+        ct_spare,
+        ct_umbrella,
+        ct_flat,
+        ct_dir,
+        ct_dep,
+        ct_nested,
+        ct_unplanned,
+        ct_capped,
+        ct_merge,
+        ct_seed,
+        ct_seed_shards,
+        ct_tags,
+        ct_retries,
+        ct_retries_failed,
+        eunit_seed,
+        eunit_retries,
+        eunit_retries_failed,
+        eunit_cover,
+        eunit_parity,
+        eunit_paired,
+        eunit_twice,
+        eunit_times,
+        eunit_record,
+        eunit_failed,
+        eunit_unplanned,
+        eunit_refused
+    ]).
+
+batches(_Index, []) ->
+    [];
+batches(Index, Cases) ->
+    {Batch, Rest} = lists:split(min(?BATCH, length(Cases)), Cases),
     [
-        {project, [parallel], [
-            ct_cover,
-            ct_balance,
-            ct_record,
-            ct_skipped,
-            ct_narrowed,
-            ct_selectors,
-            ct_expect,
-            ct_failed,
-            ct_refused,
-            ct_spare,
-            ct_umbrella,
-            ct_flat,
-            ct_dir,
-            ct_dep,
-            ct_nested,
-            ct_unplanned,
-            ct_capped,
-            ct_merge,
-            ct_seed,
-            ct_seed_shards,
-            ct_tags,
-            eunit_seed,
-            eunit_cover,
-            eunit_parity,
-            eunit_paired,
-            eunit_twice,
-            eunit_times,
-            eunit_record,
-            eunit_failed,
-            eunit_unplanned,
-            eunit_refused
-        ]}
+        {list_to_atom("batch_" ++ integer_to_list(Index)), [parallel], Batch}
+        | batches(Index + 1, Rest)
     ].
 
 suite() ->
@@ -601,6 +621,56 @@ ct_tags(Config) ->
     ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [\"bench\"]}]}.\n"]}),
     ?assert(refused(proctor(Dir, ["ct"]), "with atoms for tags")).
 
+ct_retries(Config) ->
+    Dir = dir(Config),
+    {0, Output} = proctor(Dir, ["ct", "--retries", "2", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Output, "running 2 failed test cases again")),
+    ?assertNotEqual(nomatch, string:find(Output, "They are flaky")),
+    ?assertNotEqual(nomatch, string:find(Output, "no timings recorded")),
+    ?assertEqual(
+        ~"flaky_SUITE:outer/inner:deep\nflaky_SUITE:run\n",
+        content(filename:join(Dir, "_build/test/proctor/ct.flaky"))
+    ),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))),
+    {0, Again} = proctor(Dir, ["ct", "--retries", "2"]),
+    ?assertEqual(nomatch, string:find(Again, "again")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "_build/test/proctor/ct.flaky"))),
+    {1, Plain} = proctor(Dir, ["ct", "--retries", "11"]),
+    ?assertNotEqual(nomatch, string:find(Plain, "--retries takes a whole number from 0 to 10")).
+
+ct_retries_failed(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["ct", "--retries", "2"]),
+    ?assertEqual(1, count(Output, "running 2 failed test cases again")),
+    ?assertEqual(1, count(Output, "running 1 failed test case again: flaky_SUITE:run")),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "They are flaky:\n  flaky_SUITE:outer/inner:deep")
+    ),
+    ?assertEqual(
+        ~"flaky_SUITE:outer/inner:deep\n",
+        content(filename:join(Dir, "_build/test/proctor/ct.flaky"))
+    ),
+    {1, Once} = proctor(Dir, ["ct"]),
+    ?assertEqual(nomatch, string:find(Once, "again")).
+
+eunit_retries(Config) ->
+    Dir = dir(Config),
+    {0, Output} = proctor(Dir, ["eunit", "--retries", "1", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Output, "running 2 failed tests again")),
+    ?assertNotEqual(nomatch, string:find(Output, "no timings recorded")),
+    ?assertEqual(
+        ~"cart_tests:flaky_test/0\nstock:setup\n",
+        content(filename:join(Dir, "_build/test/proctor/eunit.flaky"))
+    ),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
+
+eunit_retries_failed(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["eunit", "--retries", "3"]),
+    ?assertEqual(1, count(Output, "running 3 failed tests again")),
+    ?assertEqual(2, count(Output, "running 1 failed test again: cart_tests:broken_test/0")),
+    ?assertNotEqual(nomatch, string:find(Output, "They are flaky:\n  cart_tests:flaky_test/0")).
+
 eunit_seed(Config) ->
     Dir = dir(Config),
     Units = [~"a", ~"b", ~"c", ~"cart", ~"d"],
@@ -832,6 +902,45 @@ project(eunit_seed) ->
          || Name <- Names
         },
     maps:merge(base(), maps:merge(Sources, Tests));
+project(Case) when Case =:= ct_retries; Case =:= ct_retries_failed ->
+    Run =
+        case Case of
+            ct_retries -> once("run");
+            ct_retries_failed -> "ok = broken"
+        end,
+    (base())#{
+        "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
+        "test/flaky_SUITE.erl" => [
+            ~"-module(flaky_SUITE).\n-compile([export_all, nowarn_export_all]).\n",
+            ~"all() -> [run, {group, outer}].\n",
+            ~"groups() -> [{outer, [], [{group, inner}]}, {inner, [], [deep, fine]}].\n",
+            io_lib:format("run(_Config) -> ~ts.\ndeep(_Config) -> ~ts.\nfine(_Config) -> ok.\n", [
+                Run, once("deep")
+            ])
+        ]
+    };
+project(Case) when Case =:= eunit_retries; Case =:= eunit_retries_failed ->
+    Broken =
+        case Case of
+            eunit_retries -> [];
+            eunit_retries_failed -> ["broken_test() -> ?assertEqual(1, 2)."]
+        end,
+    (base())#{
+        "src/stock.erl" => [
+            module("stock", "total(X) -> X + 1."),
+            ~"-include_lib(\"eunit/include/eunit.hrl\").\n",
+            io_lib:format("setup_test_() -> {setup, fun() -> ~ts end, fun(_) -> ok end, ", [
+                once("setup")
+            ]),
+            ~"[?_assertEqual(2, total(1))]}.\n"
+        ],
+        "test/cart_tests.erl" =>
+            tests("cart_tests", [
+                "total_test() -> ?assertEqual(4, cart:total(2)).",
+                io_lib:format("flaky_test() -> ~ts.", [once("flaky")])
+                | Broken
+            ])
+    };
 project(ct_skipped) ->
     (base())#{
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
@@ -1064,6 +1173,18 @@ tagged(Name, SuiteTags, All, Groups, Cases) ->
             ]
         ]
     ).
+
+%% Fails the first time it runs in a project, and passes after that.
+once(Name) ->
+    io_lib:format(
+        "begin Mark = filename:join(hd(string:split(code:which(?MODULE), \"/_build/\", trailing)), "
+        "\"~ts.mark\"), case filelib:is_file(Mark) of true -> ok; false -> "
+        "ok = file:write_file(Mark, <<>>), error(first_run) end end",
+        [Name]
+    ).
+
+count(Output, Text) ->
+    length(string:split(Output, Text, all)) - 1.
 
 note(Line) ->
     io_lib:format(

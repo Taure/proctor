@@ -87,6 +87,33 @@ group. A group has its place under its name, so it stays there when its test
 cases change. Test cases named with `--case` run in the order given. The
 tests inside an EUnit module run in the order of the module.
 
+### Flaky tests
+
+`--retries 2` runs the tests that failed again, up to twice. A test that then
+passes is flaky: the run passes, and proctor names it.
+
+```
+===> proctor: running 2 failed test cases again: lobby_SUITE:join, match_SUITE:timers/inner:tick
+===> proctor: 1 failed test passed when run again. They are flaky:
+  match_SUITE:timers/inner:tick
+```
+
+The names also go to `_build/test/proctor/ct.flaky` (or `eunit.flaky`), one a
+line, so that CI can keep them; the file is gone after a run with none. On
+GitHub Actions each one is also a warning on the run. A test that fails every
+time fails the run, as without `--retries`.
+
+Common Test runs the failed test cases again, with the groups around them,
+from the list rebar3 writes for `rebar3 ct --retry`: without
+`{ct_readable, false}` in `rebar.config`. EUnit runs the modules of the
+failed tests again, all of each module; a test that passed the first time and
+fails on the retry fails the run. A run that passed only on a retry records no
+timings. With `--seed`, the seed is printed when the first run fails, so the
+order that made a test fail can be run again.
+
+A retry hides a test that fails only now and then; naming it is what keeps it
+from being forgotten. Look at the list, and fix the tests on it.
+
 ### Tags
 
 Common Test test cases can carry tags, in their info function or for the
@@ -253,7 +280,7 @@ job.
 
 - The smallest piece is a whole suite or module. One suite that takes half of
   the total time caps what sharding can do.
-- Test specs, `--retry`, `group` or `testcase` in `ct_opts`, and
+- Test specs, `--retry` (use `--retries`), `group` or `testcase` in `ct_opts`, and
   `eunit_tests` in `rebar.config` are refused. The EUnit command takes
   `--module` but not `--app`, `--dir`, `--file`, `--suite`, `--test` or
   `--generator`.

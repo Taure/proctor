@@ -2,7 +2,7 @@
 -moduledoc false.
 
 -export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
--export([complete/2, record/3, counted/2, picked/1]).
+-export([complete/2, record/3, counted/2, picked/1, measured/3, flaky/3, retried/2, plural/2]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -30,7 +30,8 @@
     times := boolean(),
     seed := undefined | proctor_order:seed(),
     only := [string()],
-    exclude := [string()]
+    exclude := [string()],
+    retries := 0..10
 }.
 
 -spec options(string()) -> [tuple()].
@@ -46,6 +47,9 @@ options(Noun) ->
         {seed, undefined, "seed", string,
             "Run in the random order that this seed gives. "
             "The word random picks a seed and prints it."},
+        {retries, undefined, "retries", integer,
+            "Run the failed tests again, up to this many times. A test that then "
+            "passes is reported as flaky, and the run passes. Default: 0."},
         {plan, undefined, "plan", boolean, "Print every shard and the plan id, and run nothing."},
         {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
     ].
@@ -77,6 +81,7 @@ plan(Kind, Units, Scope, State) ->
     maybe
         {ok, {Index, Count}} ?= shard(proplists:get_value(shard, Args, "1/1")),
         {ok, Seed} ?= seed(proplists:get_value(seed, Args)),
+        {ok, Retries} ?= proctor_retry:count(Args),
         ok ?= delimited(Units),
         {ok, File, Timings} ?= timings(State),
         {ok, Only, Exclude} ?= tagged(Kind, Args, rebar_state:get(State, proctor, [])),
@@ -104,7 +109,8 @@ plan(Kind, Units, Scope, State) ->
             times => proplists:get_value(times, Args, false) =:= true,
             seed => Seed,
             only => Only,
-            exclude => Exclude
+            exclude => Exclude,
+            retries => Retries
         }}
     end.
 
@@ -136,10 +142,51 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
 
 -spec measured(proctor_timings:kind(), rebar_state:t()) -> file:filename().
 measured(Kind, State) ->
-    File = filename:join([rebar_dir:base_dir(State), "proctor", atom_to_list(Kind) ++ ".measured"]),
+    measured(Kind, ".measured", State).
+
+-doc "A cleared file under `_build/test/proctor` for the measurements of a run.".
+-spec measured(proctor_timings:kind(), string(), rebar_state:t()) -> file:filename().
+measured(Kind, Suffix, State) ->
+    File = filename:join(dir(State), atom_to_list(Kind) ++ Suffix),
     ok = filelib:ensure_dir(File),
     ok = proctor_timings:clear(File),
     File.
+
+-doc "Names the flaky tests of a run and writes them to `_build/test/proctor`.".
+-spec flaky(run(), [string()], rebar_state:t()) -> ok.
+flaky(#{kind := Kind}, Flaky, State) ->
+    _ = proctor_retry:written(Kind, Flaky, dir(State)),
+    case Flaky of
+        [] ->
+            ok;
+        [_ | _] ->
+            rebar_api:warn(
+                "proctor: ~ts passed when run again. They are flaky:~ts",
+                [plural(length(Flaky), "failed test"), [["\n  ", Name] || Name <- Flaky]]
+            ),
+            _ = [
+                rebar_api:console(
+                    "::warning title=Flaky test::~ts failed and then passed when run again", [Name]
+                )
+             || os:getenv("GITHUB_ACTIONS") =:= "true", Name <- Flaky
+            ],
+            ok
+    end.
+
+-doc "A count and a noun, such as 1 failed test or 2 failed tests.".
+-spec plural(non_neg_integer(), string()) -> string().
+plural(1, Noun) -> "1 " ++ Noun;
+plural(Count, Noun) -> integer_to_list(Count) ++ " " ++ Noun ++ "s".
+
+-doc "A run that passed only when failed tests ran again records no timings.".
+-spec retried(run(), boolean()) -> run().
+retried(#{record := true} = Run, true) ->
+    rebar_api:info(
+        "proctor: no timings recorded, the run passed only when failed tests ran again", []
+    ),
+    Run#{record := false};
+retried(Run, _Retried) ->
+    Run.
 
 -spec times(run(), file:filename()) -> ok.
 times(#{times := false}, _Measured) ->
@@ -453,6 +500,9 @@ brief(Millis) ->
 
 named(ct, Unit) -> filename:basename(Unit);
 named(eunit, Unit) -> Unit.
+
+dir(State) ->
+    filename:join(rebar_dir:base_dir(State), "proctor").
 
 noun(ct) -> "suites";
 noun(eunit) -> "modules".

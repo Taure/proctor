@@ -75,21 +75,70 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
+    Spec = spec(State),
+    _ = file:delete(Spec),
     Narrowed = rebar_state:command_parsed_args(
         rebar_state:set(
             State, ct_opts, hooked(Run, Measured, without([suite, dir], Options))
         ),
         {[Suites | without([suite, dir], Args)], Rest}
     ),
-    Result = rebar_prv_common_test:do(Narrowed),
+    First = rebar_prv_common_test:do(Narrowed),
     ok = proctor_run:times(Run, Measured),
-    ok = proctor_run:replay(Run, Result),
+    ok = proctor_run:replay(Run, First),
+    {Result, Flaky} = retried(First, Run, Spec, Options, State),
+    ok = proctor_run:flaky(Run, Flaky, State),
+    Recorded = proctor_run:retried(Run, element(1, First) =:= error),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= proctor_run:counted(Run, Measured),
         ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
-        ok ?= proctor_run:record(Run, Measured, State),
+        ok ?= proctor_run:record(Recorded, Measured, State),
         Passed
+    end.
+
+%% rebar3 has Common Test name the failed test cases in this spec, for
+%% rebar3 ct --retry.
+spec(State) ->
+    filename:join([rebar_dir:base_dir(State), "logs", "retry.spec"]).
+
+retried({error, _} = Failed, #{retries := Retries} = Run, Spec, Options, State) when Retries > 0 ->
+    case proctor_retry:failed(Spec) of
+        {ok, Names} ->
+            again(Names, Names, Retries, Run, Spec, Options, State);
+        none ->
+            rebar_api:warn("proctor: Common Test named no failed test case to run again", []),
+            {Failed, []}
+    end;
+retried(Result, _Run, _Spec, _Options, _State) ->
+    {Result, []}.
+
+again(First, Failing, Left, Run, Spec, Options, State) ->
+    {Args, Rest} = rebar_state:command_parsed_args(State),
+    Copy = proctor_run:measured(ct, ".spec", State),
+    ok = file:rename(Spec, Copy),
+    rebar_api:info("proctor: running ~ts again: ~ts", [
+        proctor_run:plural(length(Failing), "failed test case"), lists:join(", ", Failing)
+    ]),
+    Measured = proctor_run:measured(ct, ".retried", State),
+    Again = rebar_state:command_parsed_args(
+        rebar_state:set(
+            State,
+            ct_opts,
+            hooked(Run#{record := false, times := false}, Measured, without([suite, dir], Options))
+        ),
+        {[{spec, Copy} | without([suite, dir, group, testcase], Args)], Rest}
+    ),
+    Result = rebar_prv_common_test:do(Again),
+    case {Result, proctor_retry:failed(Spec)} of
+        {{ok, _}, _} ->
+            {Result, First};
+        {{error, _}, {ok, Still}} when Left > 1 ->
+            again(First, Still, Left - 1, Run, Spec, Options, State);
+        {{error, _}, {ok, Still}} ->
+            {Result, proctor_retry:flaky(First, Still)};
+        {{error, _}, none} ->
+            {Result, []}
     end.
 
 effective(Args, Options) when is_list(Options) ->

@@ -7,8 +7,10 @@ finished module adds a line to `File` in the format of `m:proctor_timings`.
 The time EUnit reports for the tests of the module goes to `File.tests` and
 their number to `File.count`; the rest of the run time is setup and cleanup.
 EUnit reports a module that holds a single test as that test, so both forms
-are measured.
-`rebar3 proctor eunit --record` installs it on its own.
+are measured. Each test that fails or is cancelled goes to `File.failed`,
+in the format of `proctor_retry:failure/3`.
+`rebar3 proctor eunit` installs it on its own for `--record`, `--times` and
+`--retries`.
 """.
 
 -behaviour(eunit_listener).
@@ -54,7 +56,13 @@ started(_Undecodable, _Data, State) ->
 
 -doc false.
 -spec handle_end(group | test, proplists:proplist(), state()) -> state().
-handle_end(Kind, Data, #{file := File, current := {Id, Module, Start, Inside, Tests}} = State) ->
+handle_end(test, Data, State) ->
+    ok = failed(proplists:get_value(status, Data), Data, State),
+    ended(test, Data, State);
+handle_end(group, Data, State) ->
+    ended(group, Data, State).
+
+ended(Kind, Data, #{file := File, current := {Id, Module, Start, Inside, Tests}} = State) ->
     case {proplists:get_value(id, Data), Kind} of
         {Id, test} ->
             written(File, Module, Start, Inside + spent(Data), Tests + 1),
@@ -67,8 +75,30 @@ handle_end(Kind, Data, #{file := File, current := {Id, Module, Start, Inside, Te
         {_, group} ->
             State
     end;
-handle_end(_Kind, _Data, State) ->
+ended(_Kind, _Data, State) ->
     State.
+
+failed(ok, _Data, _State) ->
+    ok;
+failed(_Status, Data, #{file := File} = State) ->
+    {Module, Test} = test(proplists:get_value(source, Data), Data, State),
+    _ = proctor_retry:failure(File ++ ".failed", Module, Test),
+    ok.
+
+test({Module, Function, Arity}, _Data, _State) when
+    is_atom(Module), is_atom(Function), is_integer(Arity)
+->
+    {atom_to_list(Module), io_lib:format("~ts/~b", [Function, Arity])};
+test(_Source, Data, #{current := Current}) ->
+    Module =
+        case Current of
+            {_, Name, _, _, _} -> Name;
+            none -> ""
+        end,
+    case proplists:get_value(desc, Data) of
+        Desc when is_binary(Desc) -> {Module, line(Desc)};
+        _ -> {Module, "setup"}
+    end.
 
 written(File, Module, Start, Inside, Tests) ->
     Millis = erlang:monotonic_time(millisecond) - Start,
@@ -81,14 +111,33 @@ spent(Data) ->
         _ -> 0
     end.
 
+%% A failed setup of a whole module is reported under the name of the
+%% module, and is named setup like that of a fixture with no description.
+line(<<"module '", _/binary>>) ->
+    "setup";
+line(Desc) ->
+    case unicode:characters_to_list(Desc) of
+        Text when is_list(Text) -> hd(string:split(Text, "\n"));
+        _ -> "setup"
+    end.
+
 -doc false.
 -spec handle_cancel(group | test, proplists:proplist(), state()) -> state().
-handle_cancel(_Kind, Data, #{current := {Id, _, _, _, _}} = State) ->
+handle_cancel(Kind, Data, State) ->
+    Reason = proplists:get_value(reason, Data),
+    ok =
+        case Kind =:= test orelse Reason =/= undefined of
+            true -> failed({cancelled, Reason}, Data, State);
+            false -> ok
+        end,
+    cancelled(Data, State).
+
+cancelled(Data, #{current := {Id, _, _, _, _}} = State) ->
     case proplists:get_value(id, Data) of
         Id -> State#{current := none};
         _ -> State
     end;
-handle_cancel(_Kind, _Data, State) ->
+cancelled(_Data, State) ->
     State.
 
 -doc false.

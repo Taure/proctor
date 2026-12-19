@@ -44,6 +44,28 @@ cancelled_test() ->
     ?assertEqual({ok, #{}}, proctor_timings:load(File)),
     ?assertEqual(ok, proctor_listener:terminate({ok, []}, Cancelled)).
 
+failed_test() ->
+    File = file("listener_failed"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Failed = [
+        {id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart_tests, total_test, 0}}
+    ],
+    Next = proctor_listener:handle_end(test, Failed, Started),
+    Passed = [{id, [1, 2]}, {status, ok}, {source, {cart_tests, other_test, 0}}],
+    Kept = proctor_listener:handle_end(test, Passed, Next),
+    Unexplained = proctor_listener:handle_cancel(group, [{id, [1, 3]}, {reason, undefined}], Kept),
+    Setup = proctor_listener:handle_cancel(
+        group, [{id, [1, 4]}, {reason, {abort, x}}], Unexplained
+    ),
+    Described = [{id, [1, 5]}, {reason, timeout}, {desc, ~"slow one\nsecond line"}],
+    _ = proctor_listener:handle_cancel(test, Described, Setup),
+    Loose = proctor_listener:handle_end(test, [{id, [2]}, {status, {skipped, x}}], state(File)),
+    ?assertEqual(state(File), Loose),
+    ?assertEqual(
+        [{"", "setup"}, {"cart", "setup"}, {"cart", "slow one"}, {"cart_tests", "total_test/0"}],
+        proctor_retry:failures(File ++ ".failed")
+    ).
+
 state(File) ->
     #{file => File, current => none}.
 
