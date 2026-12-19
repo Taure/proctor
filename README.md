@@ -227,8 +227,13 @@ sleep is long and flaky when it is short. `include/wait.hrl` waits for the
 thing itself:
 
 ```erlang
-{profiles, [{test, [{deps, [{proctor, "~> 0.7"}]}]}]}.
+{project_plugins, [{proctor, "0.7.0"}]}.
+{profiles, [{test, [{deps, [{proctor, "0.7.0"}]}]}]}.
 ```
+
+Give the test dependency the same version as the plugin. While
+`rebar3 proctor` runs the tests, the dependency's modules replace the
+plugin's own.
 
 ```erlang
 -include_lib("proctor/include/wait.hrl").
@@ -236,12 +241,16 @@ thing itself:
 job_runs(_Config) ->
     {ok, Id} = jobs:insert(#{worker => mailer}),
     ?wait_until(jobs:state(Id) =:= completed),
-    {ok, Pid} = ?wait_match({ok, _}, pool:checkout(), 1000).
+    {ok, Pid} = ?wait_match({ok, _}, pool:checkout(), 1000),
+    ok = pool:checkin(Pid).
 ```
 
 `?wait_until(Expr)` evaluates `Expr` until it is `true` and returns `ok`.
 `?wait_match(Pattern, Expr)` evaluates `Expr` until its value matches
-`Pattern`, guard and bound variables included, and returns that value. Both
+`Pattern`, guard and bound variables included, and returns that value.
+Variables the pattern binds are not bound after the call: match the value it
+returns, as above. Write a guard with `andalso`, since a comma ends the
+macro argument. Both
 check at once, then every 10 ms, and fail after 4 seconds, or after the
 timeout in milliseconds given as the last argument. The default stays under
 the 5 seconds after which EUnit cancels a test; a longer wait in EUnit needs
@@ -262,8 +271,13 @@ An exception from `Expr` ends the wait at once; catch it in `Expr` to keep
 waiting. `Expr` runs to the end each time, so a slow one can run past the
 timeout.
 
+`?wait_until` waits for `true` and nothing else: an `Expr` that returns
+`{ok, ready}` is tried again until the timeout.
+
 Define `PROCTOR_WAIT_INTERVAL` or `PROCTOR_WAIT_TIMEOUT` before the include
-to change the defaults for a module. The macros expand in the test module
+to change the defaults for a module. When a wait replaces a loop of
+`timer:sleep(Ms)` tried `Tries` times, give it `Tries * Ms` as its timeout,
+or the loop's time limit gets shorter. The macros expand in the test module
 and pass no fun to another one; they work in EUnit and Common Test, and
 nest.
 

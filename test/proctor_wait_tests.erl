@@ -42,7 +42,30 @@ match_test() ->
 
 match_bound_test() ->
     Wanted = ready,
-    ?assertEqual({state, ready}, ?wait_match({state, Wanted}, {state, ready}, 0)).
+    ?assertEqual({state, ready}, ?wait_match({state, Wanted}, {state, ready}, 0)),
+    {wait_match_failed, _} = failure(fun() -> ?wait_match({state, Wanted}, {state, busy}, 0) end).
+
+interval_test() ->
+    Counter = counters:new(1, []),
+    {wait_until_failed, _} = failure(fun() ->
+        ?wait_until(
+            begin
+                counters:add(Counter, 1, 1),
+                false
+            end,
+            50
+        )
+    end),
+    ?assert(counters:get(Counter, 1) =< 7).
+
+line_test() ->
+    {wait_until_failed, Info} = failure(fun() -> ?wait_until(false, 0) end),
+    ?assertEqual(?LINE - 1, proplists:get_value(line, Info)).
+
+exception_test() ->
+    Begun = erlang:monotonic_time(millisecond),
+    ?assertError(badarg, ?wait_until(list_to_existing_atom("proctor no such atom") =:= x, 1000)),
+    ?assert(erlang:monotonic_time(millisecond) - Begun < 500).
 
 match_failed_test() ->
     {wait_match_failed, Info} = failure(fun() -> ?wait_match({ok, _}, {error, busy}, 30) end),
@@ -71,7 +94,7 @@ bad_timeout_test() ->
     ],
     [
         ?assertEqual({badarg, {timeout, Bad}}, failure(fun() -> ?wait_match(ok, ok, Bad) end))
-     || Bad <- [infinity, -1]
+     || Bad <- [infinity, -1, 1.5]
     ].
 
 mailbox_test() ->
@@ -87,7 +110,8 @@ mailbox_test() ->
 
 nested_test() ->
     ok = ?wait_until(ok =:= ?wait_until(true, 0), 0),
-    ?assertEqual(1, ?wait_match(1, ?wait_match(1, 1, 0), 0)).
+    ?assertEqual(1, ?wait_match(1, ?wait_match(1, 1, 0), 0)),
+    ok = ?wait_until(true, ?wait_match(10, 10, 0)).
 
 tick(Counter) ->
     receive

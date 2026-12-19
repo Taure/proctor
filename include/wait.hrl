@@ -32,9 +32,9 @@
 
 -define(wait_until(Expr, Timeout),
     (fun() ->
-        __ProctorCheck = fun() -> (Expr) end,
+        {__ProctorCheck, __ProctorLimit} = {fun() -> (Expr) end, fun() -> (Timeout) end},
         __ProctorTimeout =
-            case (Timeout) of
+            case __ProctorLimit() of
                 __ProctorGiven when is_integer(__ProctorGiven), __ProctorGiven >= 0 ->
                     __ProctorGiven;
                 __ProctorGiven ->
@@ -71,9 +71,9 @@
 
 -define(wait_match(Guard, Expr, Timeout),
     (fun() ->
-        __ProctorCheck = fun() -> (Expr) end,
+        {__ProctorCheck, __ProctorLimit} = {fun() -> (Expr) end, fun() -> (Timeout) end},
         __ProctorTimeout =
-            case (Timeout) of
+            case __ProctorLimit() of
                 __ProctorGiven when is_integer(__ProctorGiven), __ProctorGiven >= 0 ->
                     __ProctorGiven;
                 __ProctorGiven ->
