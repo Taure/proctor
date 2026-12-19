@@ -8,8 +8,6 @@ all() ->
         plain,
         slow,
         both,
-        odd,
-        broken,
         {group, outer},
         {testcase, slow, [{repeat, 2}]},
         {group, held, [sequence]}

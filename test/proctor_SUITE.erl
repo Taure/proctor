@@ -540,6 +540,7 @@ ct_tags(Config) ->
     ),
     ?assertEqual(7, passed(Default)),
     ?assertNotEqual(nomatch, string:find(Default, "leaving out test cases tagged bench")),
+    ?assertNotEqual(nomatch, string:find(Default, "1 of 7 test cases left out by tag")),
     ?assertEqual(
         [~"a_SUITE both", ~"a_SUITE inner_slow", ~"a_SUITE slow", ~"a_SUITE slow"], OnlySlow
     ),
@@ -560,6 +561,26 @@ ct_tags(Config) ->
     ),
     {0, Recorded} = proctor(Dir, ["ct", "--record"]),
     ?assertNotEqual(nomatch, string:find(Recorded, "recorded 2 of 2 suites")),
+    ok = write(Dir, #{"proctor.timings" => ~"ct test/a_SUITE 10\nct test/b_SUITE 348\n"}),
+    {0, Kept} = proctor(Dir, ["ct", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Kept, "recorded 1 of 2 suites")),
+    ?assertNotEqual(
+        nomatch, string:find(content(filename:join(Dir, "proctor.timings")), "ct test/b_SUITE 348")
+    ),
+    {1, Misspelt} = proctor(Dir, ["ct", "--only", "slwo"]),
+    ?assertNotEqual(nomatch, string:find(Misspelt, "No test case has the tags in --only (slwo)")),
+    ?assert(refused(proctor(Dir, ["ct", "--only", "slow", "--exclude", "slow"]), "both name slow")),
+    ?assert(
+        refused(
+            proctor(Dir, ["ct", "--case", "plain", "--exclude", "slow"]), "does not take --case"
+        )
+    ),
+    ok = write(Dir, #{
+        "rebar.config" => [
+            config(), ~"{ct_opts, [{ct_hooks, [{proctor_cth, #{file => \"own\"}}]}]}.\n"
+        ]
+    }),
+    ?assert(refused(proctor(Dir, ["ct", "--seed", "7"]), "adds proctor_cth itself")),
     ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [\"bench\"]}]}.\n"]}),
     ?assert(refused(proctor(Dir, ["ct"]), "with atoms for tags")).
 
@@ -771,7 +792,7 @@ project(ct_tags) ->
         "test/a_SUITE.erl" => tagged(
             "a_SUITE",
             "",
-            "[plain, slow, db, both, {group, g}, {group, k}]",
+            "[plain, slow, db, both, {group, g, [], [{h, []}]}, {group, k}]",
             "[{g, [], [inner_slow, {group, h}]}, {h, [], [lone_db]}, {k, [sequence], [slow]}]",
             [
                 {plain, ""},

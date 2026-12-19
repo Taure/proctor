@@ -254,9 +254,7 @@ tagged_test() ->
         ],
         proctor_cth:post_groups(Suite, Groups)
     ),
-    ?assertEqual(
-        [plain, odd, broken, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), [])
-    ),
+    ?assertEqual([plain, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), [])),
     ok = proctor_cth:terminate(Fast),
     {ok, Db} = proctor_cth:init(id, #{file => file("cth_db"), only => ["db", "none"]}),
     ?assertEqual(
@@ -284,6 +282,31 @@ tagged_test() ->
     ?assertEqual(Groups, proctor_cth:post_groups(Suite, Groups)),
     ?assertEqual(Suite:all(), proctor_cth:post_all(Suite, Suite:all(), [])).
 
+%% Tags that are not atoms leave nothing out: that test runs, as it would
+%% without the hook, and a listing that cannot be read stays as it is.
+malformed_test() ->
+    Suite = proctor_tagged,
+    {ok, Slow} = proctor_cth:init(id, #{file => file("cth_malformed"), only => [slow]}),
+    ?assertEqual([odd, broken], proctor_cth:post_all(Suite, [plain, odd, broken], [])),
+    %% [plain | odd] and [{held, [plain | slow]}], in the external term format:
+    %% eqWAlizer refuses an improper list written out.
+    Improper = binary_to_term(<<131, 108, 1:32, 119, 5, "plain", 119, 3, "odd">>),
+    ?assertEqual(Improper, apply(proctor_cth, post_all, [Suite, Improper, []])),
+    Held = binary_to_term(
+        <<131, 108, 1:32, 104, 2, 119, 4, "held", 108, 1:32, 119, 5, "plain", 119, 4, "slow", 106>>
+    ),
+    ?assertEqual(Held, proctor_cth:post_groups(Suite, Held)),
+    ok = proctor_cth:terminate(Slow),
+    {ok, Fast} = proctor_cth:init(id, #{file => file("cth_malformed_fast"), exclude => [slow]}),
+    ?assertEqual([plain, broken], proctor_cth:post_all(Suite, [plain, odd, broken], [])),
+    ?assertEqual(
+        [{group, outer, [], [{inner, [parallel], []}]}],
+        proctor_cth:post_all(
+            Suite, [{group, outer, [], [{inner, [parallel], [{held, []}]}, {held, [sequence]}]}], []
+        )
+    ),
+    ok = proctor_cth:terminate(Fast).
+
 %% A suite with no test case left never reaches init_per_suite: it is
 %% measured here, at no time.
 emptied_test() ->
@@ -292,7 +315,15 @@ emptied_test() ->
     ?assertEqual([], proctor_cth:post_all(proctor_tagged, proctor_tagged:all(), [])),
     ?assertEqual([], proctor_cth:post_all(a_SUITE, [], [])),
     ok = proctor_cth:terminate(State),
-    ?assertEqual({ok, #{{ct, "proctor_tagged"} => {0, 0, 0}}}, proctor_timings:detail(File)).
+    ?assertEqual({ok, #{{ct, "proctor_tagged"} => {0, 0, 0}}}, proctor_timings:detail(File)),
+    ?assertEqual(
+        {ok, #{{ct, "proctor_tagged"} => 0, {ct, "a_SUITE"} => 0}},
+        proctor_timings:load(File ++ ".kept")
+    ),
+    ?assertEqual(
+        {ok, #{{ct, "proctor_tagged"} => 4, {ct, "a_SUITE"} => 0}},
+        proctor_timings:load(File ++ ".left")
+    ).
 
 refused_test() ->
     File = file("cth_refused"),

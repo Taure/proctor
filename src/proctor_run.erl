@@ -2,7 +2,7 @@
 -moduledoc false.
 
 -export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
--export([complete/2, record/3]).
+-export([complete/2, record/3, counted/2]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -189,11 +189,15 @@ record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) -
     #{timings := Timings} = Run,
     maybe
         {ok, Found} ?= proctor_timings:load(Measured),
-        Names = proctor_timings:known(Kind, Found),
+        All = proctor_timings:known(Kind, Found),
+        Emptied = emptied(Measured),
+        Old = proctor_timings:known(Kind, Timings),
         Taken =
             #{
-                Unit => maps:get(named(Kind, Unit), Names)
-             || Unit <- Chosen, is_map_key(named(Kind, Unit), Names)
+                Unit => maps:get(named(Kind, Unit), All)
+             || Unit <- Chosen,
+                is_map_key(named(Kind, Unit), All),
+                not (lists:member(named(Kind, Unit), Emptied) andalso is_map_key(Unit, Old))
             },
         Merged = proctor_timings:merge(Kind, kept(Run), Taken, Timings),
         ok ?= proctor_timings:save(filename:join(rebar_dir:root_dir(State), File), Merged),
@@ -202,6 +206,28 @@ record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) -
         ])
     else
         {error, Reason} -> {error, {?MODULE, {timings, File, Reason}}}
+    end.
+
+-doc """
+After a run with tags, says how many test cases they left out. A run with
+`--only` that left every test case out fails when it is the only shard: no
+other shard can hold one, so a tag is misspelt or names nothing in the
+suites run.
+""".
+-spec counted(run(), file:filename()) -> ok | {error, {module(), term()}}.
+counted(#{only := [], exclude := []}, _Measured) ->
+    ok;
+counted(#{only := Only, count := Count}, Measured) ->
+    Kept = total(Measured ++ ".kept"),
+    Left = total(Measured ++ ".left"),
+    rebar_api:info("proctor: ~b of ~b test cases left out by tag", [Left, Kept + Left]),
+    case {Only, Kept} of
+        {[_ | _], 0} when Count =:= 1 ->
+            {error, {?MODULE, {unmatched, Only}}};
+        {[_ | _], 0} ->
+            rebar_api:warn("proctor: no test case in this shard has the tags in --only", []);
+        _ ->
+            ok
     end.
 
 -spec format_error(term()) -> iolist().
@@ -213,6 +239,13 @@ format_error({shard, Value}) ->
     );
 format_error({seed, Value}) ->
     io_lib:format("--seed takes a whole number from 0 to 4294967295, or random. Got ~0tp", [Value]);
+format_error({both, Tags}) when is_list(Tags) ->
+    io_lib:format("--only and --exclude both name ~ts", [lists:join(", ", Tags)]);
+format_error({unmatched, Only}) when is_list(Only) ->
+    io_lib:format(
+        "No test case has the tags in --only (~ts). Check their spelling, or the suites run",
+        [lists:join(", ", Only)]
+    );
 format_error({name, Unit}) ->
     io_lib:format("Cannot run ~0tp: a name cannot hold a comma or a control character", [Unit]);
 format_error({timings, File, Reason}) ->
@@ -257,8 +290,12 @@ tagged(ct, Args, Config) ->
     maybe
         {ok, Default} ?= excluded(Config),
         Only = given(proplists:get_value(only, Args)),
-        Exclude = lists:usort(Default ++ given(proplists:get_value(exclude, Args))),
-        {ok, Only, Exclude -- Only}
+        Exclude = given(proplists:get_value(exclude, Args)),
+        [] ?= [Tag || Tag <- Only, lists:member(Tag, Exclude)],
+        {ok, Only, lists:usort((Default -- Only) ++ Exclude)}
+    else
+        [_ | _] = Both -> {error, {?MODULE, {both, Both}}};
+        {error, _} = Invalid -> Invalid
     end.
 
 excluded(Config) when is_list(Config) ->
@@ -363,6 +400,24 @@ rest(More, Kind) when More > 0 ->
     rebar_api:console("~ts", [io_lib:format("and ~b more ~ts", [More, noun(Kind)])]);
 rest(_More, _Kind) ->
     ok.
+
+-spec total(file:filename()) -> non_neg_integer().
+total(File) ->
+    case proctor_timings:load(File) of
+        {ok, Counts} -> lists:sum([Count || _ := Count <- Counts]);
+        {error, _} -> 0
+    end.
+
+%% Suites that tags left with nothing to run: the 0 they took is no time to
+%% put in the place of one measured when they ran.
+-spec emptied(file:filename()) -> [proctor_plan:unit()].
+emptied(Measured) ->
+    case {proctor_timings:load(Measured ++ ".kept"), proctor_timings:load(Measured ++ ".left")} of
+        {{ok, Kept}, {ok, Left}} ->
+            [Unit || {ct, Unit} := 0 <- Kept, maps:get({ct, Unit}, Left, 0) > 0];
+        _ ->
+            []
+    end.
 
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
 planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).

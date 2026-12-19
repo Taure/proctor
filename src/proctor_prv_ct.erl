@@ -33,9 +33,11 @@ do(State) ->
         ok ?= refuse([spec, retry], Args),
         ok ?= refuse([spec, group, testcase], Options),
         ok ?= recordable(Args),
+        ok ?= named_cases(Args),
         {ok, Scope, Units, Built} ?=
             units(listed(suite, Args, Options), listed(dir, Args, Options), State, Root),
         {ok, Run} ?= proctor_run:plan(ct, Units, Scope, State),
+        ok ?= unhooked(Run, Options),
         run(proctor_run:announce(Run), Run, Built, Options, State)
     end.
 
@@ -57,6 +59,12 @@ format_error({home, Dir}) ->
         "Use rebar3 ct.",
         [Dir]
     );
+format_error(case_tags) ->
+    "proctor does not take --case with --only or --exclude: "
+    "Common Test runs a named test case without asking for its tags.";
+format_error(hooked) ->
+    "proctor ct adds proctor_cth itself. Remove it from ct_hooks in ct_opts, "
+    "or run rebar3 ct.";
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
@@ -77,6 +85,7 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     ok = proctor_run:replay(Run, Result),
     maybe
         {ok, _} = Passed ?= Result,
+        ok ?= proctor_run:counted(Run, Measured),
         ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
         ok ?= proctor_run:record(Run, Measured, State),
         Passed
@@ -124,6 +133,26 @@ recordable(Args) ->
         true -> {error, {?MODULE, record}};
         false -> ok
     end.
+
+named_cases(Args) ->
+    Tagged = proplists:is_defined(only, Args) orelse proplists:is_defined(exclude, Args),
+    case Tagged andalso proplists:is_defined(testcase, Args) of
+        true -> {error, {?MODULE, case_tags}};
+        false -> ok
+    end.
+
+%% A proctor_cth of the project's own would take the seed and the tags of
+%% this run, or measure a suite with test cases left out for --record.
+unhooked(Run, Options) ->
+    Hooks = proplists:get_value(ct_hooks, Options, []),
+    Own = is_list(Hooks) andalso [] =/= [Hook || Hook <- Hooks, hook_module(Hook) =:= proctor_cth],
+    case Own andalso hooked(Run, none, []) =/= [] of
+        true -> {error, {?MODULE, hooked}};
+        false -> ok
+    end.
+
+hook_module(Hook) when is_tuple(Hook), tuple_size(Hook) >= 2 -> element(1, Hook);
+hook_module(Hook) -> Hook.
 
 found(Scope, Dirs, State, Root) ->
     Homes = homes(State, Root),

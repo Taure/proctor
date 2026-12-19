@@ -97,10 +97,13 @@ detail(File) ->
             }}
     end.
 
--doc "Removes a measurement file and the two files `append/6` keeps beside it.".
+-doc "Removes a measurement file and the files kept beside it: those of `append/6` and the counts of `proctor_cth`.".
 -spec clear(file:filename_all()) -> ok.
 clear(File) ->
-    _ = [file:delete(Name) || Name <- [File, beside(File, ".tests"), beside(File, ".count")]],
+    _ = [
+        file:delete(Name)
+     || Name <- [File | [beside(File, Suffix) || Suffix <- [".tests", ".count", ".kept", ".left"]]]
+    ],
     ok.
 
 -doc "The timings of one kind, keyed by unit.".

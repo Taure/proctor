@@ -112,10 +112,22 @@ rebar3 proctor ct              # everything but bench
 rebar3 proctor ct --only bench # the benchmarks
 ```
 
-A group with no test case left does not run, nor does its `init_per_group`.
-Tags do not move a suite to another shard. `--record` is refused with
-`--only` or `--exclude`; the `exclude` list in `rebar.config` is part of every
-run, so recording with it is fine. Groups and EUnit tests have no tags.
+After the run proctor says how many test cases the tags left out. A run
+with `--only` that left out every test case fails when it is the only shard,
+as a misspelt tag would otherwise pass with no tests; a shard of several only
+warns.
+
+A group with no test case left is not run where `all/0` or another group
+names it, so its `init_per_group` does not run either, unless `--group` names
+it. An info function whose tags are not atoms leaves its test case in. Tags
+do not move a suite to another shard.
+
+`--record` is refused with `--only` or `--exclude`; the `exclude` list in
+`rebar.config` is part of every run, so recording with it is fine. A suite
+the list leaves empty keeps the time it had, or gets 0 if it had none.
+`--case` is refused with `--only` or `--exclude`, and so is a `proctor_cth`
+in the `ct_hooks` of `ct_opts`, which would take over the tags of the run.
+Groups and EUnit tests have no tags.
 
 ### GitHub Actions
 
@@ -272,7 +284,10 @@ committed timings file: map the names to your units and write the result with
 `{proctor_cth, #{file => File, seed => 4711}}` also runs the test cases of
 each suite in the order of that seed, which is `proctor_order:shuffle/3`.
 `only` and `exclude`, lists of tags, leave test cases out as `--only` and
-`--exclude` do.
+`--exclude` do. The hook then also writes, beside `File`, how many test
+cases of each suite it kept (`File.kept`) and left out (`File.left`), and a
+time of 0 for a suite it left with none: nothing refuses to record such a
+run, so do not point it at the committed timings file.
 
 ```erlang
 {ok, Timings} = proctor_timings:load("proctor.timings"),

@@ -35,7 +35,10 @@ slow() -> [{tags, [slow]}].
 
 A group that has no test case left is left out where `all/0` or another
 group names it; its definition stays, with no members. Groups have no tags
-of their own. A suite with no test case left adds a time of 0 to `File`.
+of their own. An info function whose tags are not atoms leaves its test case
+in. For each suite the hook writes how many test cases it kept to
+`File.kept` and left out to `File.left`, and a suite with none left adds a
+time of 0 to `File`.
 """.
 
 -export([init/2, terminate/1, post_groups/2, post_all/3]).
@@ -173,52 +176,100 @@ measured(Suite, #{file := File, started := Started} = State) ->
             State
     end.
 
-%% A setting with no tags reads no info function. A suite with nothing left
-%% never reaches init_per_suite, and takes no time on a run like this one.
+%% A setting with no tags reads no info function. A suite whose listing
+%% cannot be read is left as it is, for Common Test to report: a crash here
+%% would take the suite out of the run, and the run would still pass.
 -spec kept([term()], module(), setting()) -> [term()].
 kept(Tests, _Suite, #{only := [], exclude := []}) ->
     Tests;
 kept(Tests, Suite, #{file := File} = Setting) ->
-    Context = context(Suite, Setting),
-    case members(Tests, Context, emptied(groups(Suite), Context)) of
-        [] when Tests =/= [] ->
-            _ = proctor_timings:append(File, ct, atom_to_list(Suite), 0, 0, 0),
-            [];
-        Kept ->
-            Kept
+    try
+        Groups = groups(Suite),
+        Context = context(Suite, Tests, Groups, Setting),
+        Kept = members(Tests, Context, emptied(Groups, Context)),
+        ok = counted(File, Suite, Context),
+        Kept
+    catch
+        _:_ -> Tests
     end.
 
 -spec defined([term()], module(), setting()) -> [term()].
 defined(Groups, _Suite, #{only := [], exclude := []}) ->
     Groups;
 defined(Groups, Suite, Setting) ->
-    Context = context(Suite, Setting),
-    Empty = emptied(Groups, Context),
-    [definition(Group, Context, Empty) || Group <- Groups].
+    try
+        Context = context(Suite, listed(Suite), Groups, Setting),
+        Empty = emptied(Groups, Context),
+        [definition(Group, Context, Empty) || Group <- Groups]
+    catch
+        _:_ -> Groups
+    end.
 
-context(Suite, #{only := Only, exclude := Exclude}) ->
-    #{suite => Suite, tags => tags(Suite, suite), only => Only, exclude => Exclude}.
+%% Whether each test case runs, decided once for every test case that all/0
+%% and the groups name. A suite with none left never reaches init_per_suite
+%% and takes no time on a run like this one. Common Test lists a suite twice;
+%% the last line of a unit is the one that counts.
+context(Suite, Tests, Groups, #{only := Only, exclude := Exclude}) ->
+    Common = tags(Suite, suite),
+    Cases = cases(Tests) ++ [Case || {_, Members} <- defs(Groups), Case <- cases(Members)],
+    #{runs => #{Case => runs(joined(Common, tags(Suite, Case)), Only, Exclude) || Case <- Cases}}.
+
+joined(malformed, _Own) -> malformed;
+joined(_Common, malformed) -> malformed;
+joined(Common, Own) -> Common ++ Own.
+
+counted(File, Suite, #{runs := Runs}) ->
+    Kept = length([Case || Case := true <- Runs]),
+    Unit = atom_to_list(Suite),
+    _ = proctor_timings:append(aside(File, ".kept"), ct, Unit, Kept),
+    _ = proctor_timings:append(aside(File, ".left"), ct, Unit, map_size(Runs) - Kept),
+    _ = [proctor_timings:append(File, ct, Unit, 0, 0, 0) || Kept =:= 0, map_size(Runs) > 0],
+    ok.
+
+-spec aside(file:filename_all(), string()) -> file:filename().
+aside(File, Suffix) ->
+    case unicode:characters_to_list([File, Suffix]) of
+        Name when is_list(Name) -> Name
+    end.
+
+-spec cases([term()]) -> [atom()].
+cases(Members) ->
+    [Case || Member <- Members, Case <- case_names(Member)].
+
+-spec case_names(term()) -> [atom()].
+
+case_names({group, _Name}) ->
+    [];
+case_names({group, _Name, _Properties}) ->
+    [];
+case_names({group, _Name, _Properties, _Subs}) ->
+    [];
+case_names({testcase, Case, _Repeat}) when is_atom(Case) -> [Case];
+case_names({_Name, Properties, Members}) when is_list(Properties), is_list(Members) ->
+    cases(Members);
+case_names({_Name, Members}) when is_list(Members) -> cases(Members);
+case_names(Case) when is_atom(Case) -> [Case];
+case_names(_Other) ->
+    [].
+
+defs(Groups) ->
+    lists:append([named(Group) || Group <- Groups]).
+
+named({Name, Properties, Members}) when is_list(Properties), is_list(Members) -> [{Name, Members}];
+named({Name, Members}) when is_list(Members) -> [{Name, Members}];
+named(_Other) -> [].
 
 %% A group that empties leaves the groups that name it with fewer members, so
 %% this repeats until no other group empties.
 emptied(Groups, Context) ->
-    emptied(Groups, Context, []).
+    emptied(defs(Groups), Context, []).
 
-emptied(Groups, Context, Empty) ->
-    Now = lists:usort([
-        Name
-     || Group <- Groups,
-        {Name, Members} <- [named(Group)],
-        [] =:= members(Members, Context, Empty)
-    ]),
+emptied(Defs, Context, Empty) ->
+    Now = lists:usort([Name || {Name, Members} <- Defs, [] =:= members(Members, Context, Empty)]),
     case Now of
         Empty -> Empty;
-        _ -> emptied(Groups, Context, Now)
+        _ -> emptied(Defs, Context, Now)
     end.
-
-named({Name, Properties, Members}) when is_list(Properties), is_list(Members) -> {Name, Members};
-named({Name, Members}) when is_list(Members) -> {Name, Members};
-named(_Other) -> {none, [none]}.
 
 definition({Name, Properties, Members}, Context, Empty) when
     is_list(Properties), is_list(Members)
@@ -236,10 +287,10 @@ member({group, Name} = Group, _Context, Empty) ->
     [Group || not lists:member(Name, Empty)];
 member({group, Name, _Properties} = Group, _Context, Empty) ->
     [Group || not lists:member(Name, Empty)];
-member({group, Name, _Properties, _Subs} = Group, _Context, Empty) ->
-    [Group || not lists:member(Name, Empty)];
+member({group, Name, Properties, Subs}, _Context, Empty) ->
+    [{group, Name, Properties, subs(Subs, Empty)} || not lists:member(Name, Empty)];
 member({testcase, Case, _Repeat} = Test, Context, _Empty) when is_atom(Case) ->
-    [Test || runs(Case, Context)];
+    [Test || verdict(Case, Context)];
 member({Name, Properties, Members}, Context, Empty) when is_list(Properties), is_list(Members) ->
     case members(Members, Context, Empty) of
         [] -> [];
@@ -251,32 +302,51 @@ member({Name, Members}, Context, Empty) when is_list(Members) ->
         Kept -> [{Name, Kept}]
     end;
 member(Case, Context, _Empty) when is_atom(Case) ->
-    [Case || runs(Case, Context)];
+    [Case || verdict(Case, Context)];
 member(Other, _Context, _Empty) ->
     [Other].
 
-runs(Case, #{suite := Suite, tags := Common, only := Only, exclude := Exclude}) ->
-    Tags = Common ++ tags(Suite, Case),
+%% The groups an all/0 entry names below its group must not name one that
+%% was left out: Common Test refuses the suite for that.
+subs(Subs, Empty) when is_list(Subs) ->
+    [
+        sub(Sub, Empty)
+     || Sub <- Subs, not (is_tuple(Sub) andalso lists:member(element(1, Sub), Empty))
+    ];
+subs(Subs, _Empty) ->
+    Subs.
+
+sub({Name, Properties, Subs}, Empty) -> {Name, Properties, subs(Subs, Empty)};
+sub(Sub, _Empty) -> Sub.
+
+verdict(Case, #{runs := Runs}) ->
+    maps:get(Case, Runs, true).
+
+%% Tags an info function does not give as atoms are no tags to leave a test
+%% out by: such a test runs, and Common Test reports what it makes of them.
+runs(malformed, _Only, _Exclude) ->
+    true;
+runs(Tags, Only, Exclude) ->
     (Only =:= [] orelse [] =/= [Tag || Tag <- Tags, lists:member(Tag, Only)]) andalso
         [] =:= [Tag || Tag <- Tags, lists:member(Tag, Exclude)].
 
 %% The tags in an info function: that of a test case, or suite/0.
--spec tags(module(), atom()) -> [string()].
+-spec tags(module(), atom()) -> [string()] | malformed.
 tags(Suite, Name) ->
     case erlang:function_exported(Suite, Name, 0) of
-        true -> listed_tags(Suite, Name);
-        false -> []
+        true ->
+            try
+                [Tag || Entry <- Suite:Name(), is_tuple(Entry), Tag <- listed_tags(Entry)]
+            catch
+                _:_ -> malformed
+            end;
+        false ->
+            []
     end.
 
-listed_tags(Suite, Name) ->
-    try Suite:Name() of
-        Info when is_list(Info) ->
-            [atom_to_list(Tag) || {tags, Tags} <- Info, is_list(Tags), Tag <- Tags, is_atom(Tag)];
-        _ ->
-            []
-    catch
-        _:_ -> []
-    end.
+listed_tags({tags, Tag}) when is_atom(Tag) -> [atom_to_list(Tag)];
+listed_tags({tags, Tags}) -> [atom_to_list(Tag) || Tag <- Tags];
+listed_tags(_Entry) -> [].
 
 -spec groups(module()) -> [term()].
 groups(Suite) ->
