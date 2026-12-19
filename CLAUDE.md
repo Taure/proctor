@@ -23,6 +23,9 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor_retry`: `--retries`. Reads the failed tests (the Common Test
   `retry.spec` rebar3 writes, the `.failed` file `proctor_listener` writes)
   and names the flaky ones. The providers run the failed tests again.
+- `include/wait.hrl`: `?wait_until` and `?wait_match` for tests. Macros
+  only, no module: a project that includes it needs proctor as a test
+  dependency but calls none of its code.
 - `proctor_prv_merge`: `rebar3 proctor merge`, which joins the timings files
   that shard jobs recorded. The rule itself is `proctor_timings:combine/2`.
 
