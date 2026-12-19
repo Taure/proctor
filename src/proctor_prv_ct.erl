@@ -60,8 +60,9 @@ format_error({home, Dir}) ->
         [Dir]
     );
 format_error(case_tags) ->
-    "proctor does not take --case with --only or --exclude: "
-    "Common Test runs a named test case without asking for its tags.";
+    "proctor does not take --group or --case with --only or --exclude: "
+    "Common Test runs a named group or test case without asking for the tags "
+    "of all of it.";
 format_error(hooked) ->
     "proctor ct adds proctor_cth itself. Remove it from ct_hooks in ct_opts, "
     "or run rebar3 ct.";
@@ -136,7 +137,7 @@ recordable(Args) ->
 
 named_cases(Args) ->
     Tagged = proplists:is_defined(only, Args) orelse proplists:is_defined(exclude, Args),
-    case Tagged andalso proplists:is_defined(testcase, Args) of
+    case Tagged andalso proctor_run:picked(Args) of
         true -> {error, {?MODULE, case_tags}};
         false -> ok
     end.

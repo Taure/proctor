@@ -2,7 +2,7 @@
 -moduledoc false.
 
 -export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
--export([complete/2, record/3, counted/2]).
+-export([complete/2, record/3, counted/2, picked/1]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -218,8 +218,9 @@ suites run.
 counted(#{only := [], exclude := []}, _Measured) ->
     ok;
 counted(#{only := Only, count := Count}, Measured) ->
-    Kept = total(Measured ++ ".kept"),
-    Left = total(Measured ++ ".left"),
+    Counts = maps:values(proctor_timings:counts(Measured)),
+    Kept = lists:sum([Number || {Number, _} <- Counts]),
+    Left = lists:sum([Number || {_, Number} <- Counts]),
     rebar_api:info("proctor: ~b of ~b test cases left out by tag", [Left, Kept + Left]),
     case {Only, Kept} of
         {[_ | _], 0} when Count =:= 1 ->
@@ -287,12 +288,23 @@ shard(Value) ->
 tagged(eunit, _Args, _Config) ->
     {ok, [], []};
 tagged(ct, Args, Config) ->
+    case picked(Args) of
+        true -> {ok, [], []};
+        false -> chosen(Args, Config)
+    end.
+
+-doc "Whether a run names its groups or test cases, which then run whatever their tags.".
+-spec picked(proplists:proplist()) -> boolean().
+picked(Args) ->
+    proplists:is_defined(group, Args) orelse proplists:is_defined(testcase, Args).
+
+chosen(Args, Config) ->
     maybe
         {ok, Default} ?= excluded(Config),
         Only = given(proplists:get_value(only, Args)),
         Exclude = given(proplists:get_value(exclude, Args)),
         [] ?= [Tag || Tag <- Only, lists:member(Tag, Exclude)],
-        {ok, Only, lists:usort((Default -- Only) ++ Exclude)}
+        {ok, Only, lists:usort([Tag || Tag <- Default, not lists:member(Tag, Only)] ++ Exclude)}
     else
         [_ | _] = Both -> {error, {?MODULE, {both, Both}}};
         {error, _} = Invalid -> Invalid
@@ -401,23 +413,11 @@ rest(More, Kind) when More > 0 ->
 rest(_More, _Kind) ->
     ok.
 
--spec total(file:filename()) -> non_neg_integer().
-total(File) ->
-    case proctor_timings:load(File) of
-        {ok, Counts} -> lists:sum([Count || _ := Count <- Counts]);
-        {error, _} -> 0
-    end.
-
 %% Suites that tags left with nothing to run: the 0 they took is no time to
 %% put in the place of one measured when they ran.
 -spec emptied(file:filename()) -> [proctor_plan:unit()].
 emptied(Measured) ->
-    case {proctor_timings:load(Measured ++ ".kept"), proctor_timings:load(Measured ++ ".left")} of
-        {{ok, Kept}, {ok, Left}} ->
-            [Unit || {ct, Unit} := 0 <- Kept, maps:get({ct, Unit}, Left, 0) > 0];
-        _ ->
-            []
-    end.
+    [Unit || {ct, Unit} := {0, Left} <- proctor_timings:counts(Measured), Left > 0].
 
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
 planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).

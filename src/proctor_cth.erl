@@ -26,7 +26,8 @@ it starts after Common Test has read the test cases of that suite.
 With `only` and `exclude`, lists of tags, the hook leaves test cases out.
 A test case runs when it has one of the tags in `only` (or `only` is empty)
 and none of the tags in `exclude`. A test case has the tags of its info
-function and those of `suite/0`, given as `{tags, [Tag]}` with atoms:
+function and those of `suite/0`, given as `{tags, [Tag]}` with atoms (or
+`{tags, Tag}` for one):
 
 ```erlang
 suite() -> [{tags, [db]}].
@@ -185,9 +186,9 @@ kept(Tests, _Suite, #{only := [], exclude := []}) ->
 kept(Tests, Suite, #{file := File} = Setting) ->
     try
         Groups = groups(Suite),
-        Context = context(Suite, Tests, Groups, Setting),
-        Kept = members(Tests, Context, emptied(Groups, Context)),
-        ok = counted(File, Suite, Context),
+        Runs = runs(Suite, Tests, Groups, Setting),
+        Kept = members(Tests, Runs, emptied(Groups, Runs)),
+        ok = counted(File, Suite, Runs),
         Kept
     catch
         _:_ -> Tests
@@ -198,39 +199,57 @@ defined(Groups, _Suite, #{only := [], exclude := []}) ->
     Groups;
 defined(Groups, Suite, Setting) ->
     try
-        Context = context(Suite, listed(Suite), Groups, Setting),
-        Empty = emptied(Groups, Context),
-        [definition(Group, Context, Empty) || Group <- Groups]
+        Runs = runs(Suite, listed(Suite), Groups, Setting),
+        Empty = emptied(Groups, Runs),
+        [definition(Group, Runs, Empty) || Group <- Groups]
     catch
         _:_ -> Groups
     end.
 
-%% Whether each test case runs, decided once for every test case that all/0
-%% and the groups name. A suite with none left never reaches init_per_suite
-%% and takes no time on a run like this one. Common Test lists a suite twice;
-%% the last line of a unit is the one that counts.
-context(Suite, Tests, Groups, #{only := Only, exclude := Exclude}) ->
+%% Whether each test case runs, decided once for every test case all/0
+%% reaches, itself or through groups. A test case only a group all/0 never
+%% names is not counted and is kept. A suite with none left never reaches
+%% init_per_suite and takes no time on a run like this one. Common Test lists
+%% a suite twice; the last line of a unit is the one that counts.
+runs(Suite, Tests, Groups, #{only := Only, exclude := Exclude}) ->
     Common = tags(Suite, suite),
-    Cases = cases(Tests) ++ [Case || {_, Members} <- defs(Groups), Case <- cases(Members)],
-    #{runs => #{Case => runs(joined(Common, tags(Suite, Case)), Only, Exclude) || Case <- Cases}}.
+    Defs = defs(Groups),
+    Cases =
+        cases(Tests) ++
+            [Case || Name <- reached(refs(Tests), Defs, []), Case <- cases(defined(Name, Defs))],
+    #{Case => runs(joined(Common, tags(Suite, Case)), Only, Exclude) || Case <- Cases}.
+
+reached([], _Defs, Seen) ->
+    Seen;
+reached([Name | Names], Defs, Seen) ->
+    case lists:member(Name, Seen) of
+        true -> reached(Names, Defs, Seen);
+        false -> reached(refs(defined(Name, Defs)) ++ Names, Defs, [Name | Seen])
+    end.
+
+defined(Name, Defs) ->
+    lists:append([Members || {Found, Members} <- Defs, Found =:= Name]).
+
+refs(Members) ->
+    [Name || Member <- Members, Name <- ref(Member)].
+
+ref({group, Name}) -> [Name];
+ref({group, Name, _Properties}) -> [Name];
+ref({group, Name, _Properties, _Subs}) -> [Name];
+ref({_Name, Properties, Members}) when is_list(Properties), is_list(Members) -> refs(Members);
+ref({_Name, Members}) when is_list(Members) -> refs(Members);
+ref(_Other) -> [].
 
 joined(malformed, _Own) -> malformed;
 joined(_Common, malformed) -> malformed;
 joined(Common, Own) -> Common ++ Own.
 
-counted(File, Suite, #{runs := Runs}) ->
+counted(File, Suite, Runs) ->
     Kept = length([Case || Case := true <- Runs]),
     Unit = atom_to_list(Suite),
-    _ = proctor_timings:append(aside(File, ".kept"), ct, Unit, Kept),
-    _ = proctor_timings:append(aside(File, ".left"), ct, Unit, map_size(Runs) - Kept),
+    _ = proctor_timings:counted(File, ct, Unit, Kept, map_size(Runs) - Kept),
     _ = [proctor_timings:append(File, ct, Unit, 0, 0, 0) || Kept =:= 0, map_size(Runs) > 0],
     ok.
-
--spec aside(file:filename_all(), string()) -> file:filename().
-aside(File, Suffix) ->
-    case unicode:characters_to_list([File, Suffix]) of
-        Name when is_list(Name) -> Name
-    end.
 
 -spec cases([term()]) -> [atom()].
 cases(Members) ->
@@ -319,7 +338,7 @@ subs(Subs, _Empty) ->
 sub({Name, Properties, Subs}, Empty) -> {Name, Properties, subs(Subs, Empty)};
 sub(Sub, _Empty) -> Sub.
 
-verdict(Case, #{runs := Runs}) ->
+verdict(Case, Runs) ->
     maps:get(Case, Runs, true).
 
 %% Tags an info function does not give as atoms are no tags to leave a test
@@ -330,7 +349,6 @@ runs(Tags, Only, Exclude) ->
     (Only =:= [] orelse [] =/= [Tag || Tag <- Tags, lists:member(Tag, Only)]) andalso
         [] =:= [Tag || Tag <- Tags, lists:member(Tag, Exclude)].
 
-%% The tags in an info function: that of a test case, or suite/0.
 -spec tags(module(), atom()) -> [string()] | malformed.
 tags(Suite, Name) ->
     case erlang:function_exported(Suite, Name, 0) of
@@ -427,7 +445,8 @@ name(Tag) when is_atom(Tag) -> atom_to_list(Tag);
 name([Char | _] = Tag) when is_integer(Char) -> text(Tag).
 
 -spec text(term()) -> string().
-text(Text) when is_list(Text) -> [Char || Char <- Text, is_integer(Char)].
+text(Text) when is_list(Text) ->
+    [Char || Char <- Text, is_integer(Char) orelse error({badtext, Text})].
 
 -spec file(term()) -> file:filename_all().
 file(File) when is_binary(File) -> File;

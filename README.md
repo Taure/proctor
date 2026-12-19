@@ -118,16 +118,18 @@ as a misspelt tag would otherwise pass with no tests; a shard of several only
 warns.
 
 A group with no test case left is not run where `all/0` or another group
-names it, so its `init_per_group` does not run either, unless `--group` names
-it. An info function whose tags are not atoms leaves its test case in. Tags
-do not move a suite to another shard.
+names it, so its `init_per_group` does not run either. An info function whose
+tags are not atoms leaves its test case in, and `{tags, slow}` counts as
+`{tags, [slow]}`. Tags do not move a suite to another shard.
 
 `--record` is refused with `--only` or `--exclude`; the `exclude` list in
 `rebar.config` is part of every run, so recording with it is fine. A suite
 the list leaves empty keeps the time it had, or gets 0 if it had none.
-`--case` is refused with `--only` or `--exclude`, and so is a `proctor_cth`
-in the `ct_hooks` of `ct_opts`, which would take over the tags of the run.
-Groups and EUnit tests have no tags.
+`--group` and `--case` are refused with `--only` or `--exclude`, and the
+`exclude` list is not used with them: a group or test case named runs. A
+`proctor_cth` in the `ct_hooks` of `ct_opts` is refused whenever proctor
+installs its own (`--seed`, `--record`, `--times` or tags), as it would take
+over the run. Groups and EUnit tests have no tags.
 
 ### GitHub Actions
 
@@ -212,8 +214,8 @@ eunit cart 310
 - Units that no longer exist are dropped on the next `--record` of the whole
   project. A run narrowed with `--suite`, `--dir`, `--module` or by `ct_opts`
   only updates what it ran.
-- `--record` is refused with `--group` or `--case`, which would store the time
-  of a part as that of the suite.
+- `--record` is refused with `--group`, `--case`, `--only` or `--exclude`,
+  which would store the time of a part as that of the suite.
 - Suite names are stored relative to the project root, however they were given.
 - Old timings make the shards less even. They never drop or repeat a test.
 - Set another path with `{proctor, [{timings, "ci/timings"}]}.` in `rebar.config`.

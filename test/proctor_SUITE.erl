@@ -522,10 +522,12 @@ ct_tags(Config) ->
     NotSlow = lists:sort(trace(Dir)),
     {0, Bench} = proctor(Dir, ["ct", "--only", "bench"]),
     OnlyBench = lists:sort(trace(Dir)),
-    {0, _} = proctor(Dir, ["ct", "--only", "db, none", "--exclude", "slow"]),
+    {0, _} = proctor(Dir, ["ct", "--only", "none, db", "--exclude", "slow"]),
     Db = lists:sort(trace(Dir)),
     {0, Seeded} = proctor(Dir, ["ct", "--exclude", "slow", "--seed", "7"]),
     SeededFast = trace(Dir),
+    {0, Spare} = proctor(Dir, ["ct", "--shard", "1/2", "--only", "bench"]),
+    {0, Named} = proctor(Dir, ["ct", "--suite", "test/b_SUITE", "--case", "run"]),
     ?assertEqual(
         [
             ~"a_SUITE both",
@@ -556,6 +558,10 @@ ct_tags(Config) ->
     ?assertEqual(NotSlow, lists:sort(SeededFast)),
     ?assertEqual(digest(Default), digest(Seeded)),
     ?assertEqual(digest(Default), digest(Slow)),
+    ?assertEqual([~"test/a_SUITE"], chosen(Spare)),
+    ?assertNotEqual(nomatch, string:find(Spare, "no test case in this shard has the tags")),
+    ?assertEqual(1, passed(Named)),
+    ?assertEqual(nomatch, string:find(Named, "left out by tag")),
     ?assert(
         refused(proctor(Dir, ["ct", "--record", "--only", "slow"]), "does not take --record")
     ),
@@ -572,7 +578,14 @@ ct_tags(Config) ->
     ?assert(refused(proctor(Dir, ["ct", "--only", "slow", "--exclude", "slow"]), "both name slow")),
     ?assert(
         refused(
-            proctor(Dir, ["ct", "--case", "plain", "--exclude", "slow"]), "does not take --case"
+            proctor(Dir, ["ct", "--case", "plain", "--exclude", "slow"]),
+            "does not take --group or --case"
+        )
+    ),
+    ?assert(
+        refused(
+            proctor(Dir, ["ct", "--suite", "test/a_SUITE", "--group", "g", "--only", "slow"]),
+            "does not take --group or --case"
         )
     ),
     ok = write(Dir, #{
@@ -581,6 +594,10 @@ ct_tags(Config) ->
         ]
     }),
     ?assert(refused(proctor(Dir, ["ct", "--seed", "7"]), "adds proctor_cth itself")),
+    {0, _} = proctor(Dir, ["ct"]),
+    ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [bench, bench]}]}.\n"]}),
+    {0, Twice} = proctor(Dir, ["ct", "--only", "bench"]),
+    ?assertEqual(1, passed(Twice)),
     ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [\"bench\"]}]}.\n"]}),
     ?assert(refused(proctor(Dir, ["ct"]), "with atoms for tags")).
 
