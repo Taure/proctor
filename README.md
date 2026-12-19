@@ -187,7 +187,8 @@ An EUnit module is tagged with an attribute, and `rebar3 proctor eunit` takes
 A module is run or left out as a whole, with the tags of `M` and `M_tests`
 together when the two run as one. proctor reads the attribute from the source
 file, as it picks the modules before rebar3 compiles them. A module whose tags
-are not atoms runs. `--record` is refused with `--only` or `--exclude` here
+are not atoms, or stand inside `-ifdef`, `-ifndef` or `-if`, runs, and does
+not count as one `--only` matched. `--record` is refused with `--only` or `--exclude` here
 as well.
 
 ### GitHub Actions

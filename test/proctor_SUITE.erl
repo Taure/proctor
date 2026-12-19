@@ -612,7 +612,9 @@ ct_tags(Config) ->
         nomatch, string:find(content(filename:join(Dir, "proctor.timings")), "ct test/b_SUITE 348")
     ),
     {1, Misspelt} = proctor(Dir, ["ct", "--only", "slwo"]),
-    ?assertNotEqual(nomatch, string:find(Misspelt, "No test case has the tags in --only (slwo)")),
+    ?assertNotEqual(
+        nomatch, string:find(Misspelt, "No test case or module has the tags in --only (slwo)")
+    ),
     ?assert(refused(proctor(Dir, ["ct", "--only", "slow", "--exclude", "slow"]), "both name slow")),
     ?assert(
         refused(
@@ -646,7 +648,8 @@ eunit_tags(Config) ->
     {0, Fast} = proctor(Dir, ["eunit", "--exclude", "slow"]),
     {0, Untagged} = proctor(Dir, ["eunit", "--module", "cart,price_tests", "--exclude", "slow"]),
     {1, Unmatched} = proctor(Dir, ["eunit", "--module", "cart,price_tests", "--only", "nothing"]),
-    {0, Malformed} = proctor(Dir, ["eunit", "--only", "nothing"]),
+    {1, Malformed} = proctor(Dir, ["eunit", "--only", "nothing"]),
+    {0, Sharded} = proctor(Dir, ["eunit", "--only", "nothing", "--shard", "1/2"]),
     {1, Recorded} = proctor(Dir, ["eunit", "--record", "--exclude", "slow"]),
     ?assertEqual([~"cart", ~"loose", ~"price_tests"], chosen(Default)),
     ?assertNotEqual(nomatch, string:find(Default, "1 of 4 modules left out by tag")),
@@ -656,9 +659,12 @@ eunit_tags(Config) ->
     ?assertEqual([~"cart", ~"loose"], chosen(Fast)),
     ?assertEqual(3, passed(Fast)),
     ?assertEqual([~"cart"], chosen(Untagged)),
-    ?assertEqual([~"loose"], chosen(Malformed)),
+    ?assertNotEqual(nomatch, string:find(Malformed, "has the tags in --only (nothing)")),
     ?assertNotEqual(
-        nomatch, string:find(Unmatched, "No test case has the tags in --only (nothing)")
+        nomatch, string:find(Sharded, "no module in this shard has the tags in --only")
+    ),
+    ?assertNotEqual(
+        nomatch, string:find(Unmatched, "No test case or module has the tags in --only (nothing)")
     ),
     ?assertNotEqual(
         nomatch, string:find(Recorded, "does not take --record with --only or --exclude")

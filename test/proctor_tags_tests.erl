@@ -13,6 +13,21 @@ read_test() ->
     ?assertEqual(malformed, read("mixed", ~"-module(mixed).\n-tags([a]).\n-tags(\"b\").\n")),
     ?assertEqual(["a"], read("broken", ~"-module(broken).\nf( -> .\n-tags(a).\n")),
     ?assertEqual(["a"], read("macro", ~"-module(macro).\n-define(X, 1).\nf() -> ?X.\n-tags(a).\n")),
+    ?assertEqual(malformed, read("improper", ~"-module(improper).\n-tags([a|b]).\n")),
+    ?assertEqual([], read("empty", ~"-module(empty).\n-tags([]).\n")),
+    ?assertEqual(["slow"], read("bare", ~"-module(bare).\n-tags [slow].\n")),
+    ?assertEqual(malformed, read("pair", ~"-module(pair).\n-tags(a, b).\n")),
+    ?assertEqual(
+        malformed,
+        read("ifdef", ~"-module(ifdef).\n-ifdef(NEVER).\n-tags([bench]).\n-endif.\n")
+    ),
+    ?assertEqual(
+        malformed, read("if", ~"-module('if').\n-if(false).\n-else.\n-tags(a).\n-endif.\n")
+    ),
+    ?assertEqual(
+        ["b"],
+        read("after", ~"-module('after').\n-ifndef(CI).\n-define(X, 1).\n-endif.\n-tags(b).\n")
+    ),
     ?assertEqual([], proctor_tags:read(file("missing"))).
 
 runs_test() ->

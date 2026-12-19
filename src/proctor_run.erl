@@ -336,7 +336,8 @@ format_error({both, Tags}) when is_list(Tags) ->
     io_lib:format("--only and --exclude both name ~ts", [lists:join(", ", Tags)]);
 format_error({unmatched, Only}) when is_list(Only) ->
     io_lib:format(
-        "No test case has the tags in --only (~ts). Check their spelling, or the suites run",
+        "No test case or module has the tags in --only (~ts). Check their spelling, "
+        "or what is run",
         [lists:join(", ", Only)]
     );
 format_error({name, Unit}) ->

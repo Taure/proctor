@@ -195,20 +195,27 @@ tagged(#{chosen := Chosen, only := Only, exclude := Exclude, count := Count} = R
     {Sources, Tests} = places(State),
     case proctor_files:sources(rebar_dir:root_dir(State), Sources, Tests) of
         {ok, Located} ->
-            Kept = [
-                Unit
-             || Unit <- Chosen, proctor_tags:runs(tags(Unit, Located), Only, Exclude)
-            ],
-            rebar_api:info("proctor: ~b of ~b modules left out by tag", [
-                length(Chosen) - length(Kept), length(Chosen)
+            Read = [{Unit, tags(Unit, Located)} || Unit <- Chosen],
+            Kept = [Unit || {Unit, Tags} <- Read, proctor_tags:runs(Tags, Only, Exclude)],
+            Matched = [Unit || {Unit, Tags} <- Read, Tags =/= malformed, lists:member(Unit, Kept)],
+            rebar_api:info("proctor: ~b of ~b modules left out by tag~ts", [
+                length(Chosen) - length(Kept), length(Chosen), named(Chosen -- Kept)
             ]),
-            case {Kept, Only} of
-                {[], [_ | _]} when Count =:= 1 -> {error, {proctor_run, {unmatched, Only}}};
-                _ -> {ok, Run#{chosen := Kept}}
+            case {Matched, Only} of
+                {[], [_ | _]} when Count =:= 1 ->
+                    {error, {proctor_run, {unmatched, Only}}};
+                {[], [_ | _]} ->
+                    rebar_api:warn("proctor: no module in this shard has the tags in --only", []),
+                    {ok, Run#{chosen := Kept}};
+                _ ->
+                    {ok, Run#{chosen := Kept}}
             end;
         {error, Reason} ->
             {error, {proctor_run, Reason}}
     end.
+
+named([]) -> "";
+named(Units) -> [": ", lists:join(", ", Units)].
 
 tags(Unit, Located) ->
     Found = [

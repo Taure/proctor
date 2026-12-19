@@ -11,8 +11,9 @@ A module is tagged with an attribute, with atoms:
 
 `read/1` finds the attribute in a source file without compiling it, as the
 modules to run are chosen before rebar3 compiles them. A module whose `tags`
-attribute is not an atom or a list of atoms is `malformed`, and runs whatever
-the tags asked for.
+attribute is not an atom or a list of atoms, or stands between `-if`,
+`-ifdef` or `-ifndef` and `-endif`, is `malformed`, and runs whatever the
+tags asked for.
 """.
 
 -export([read/1, runs/3]).
@@ -25,7 +26,7 @@ the tags asked for.
 -spec read(file:filename_all()) -> tags().
 read(File) ->
     case file:read_file(File) of
-        {ok, Content} -> found(forms(text(Content), 1, []));
+        {ok, Content} -> found(forms(text(Content), 1, 0, []));
         {error, _} -> []
     end.
 
@@ -46,35 +47,50 @@ text(Content) ->
         _ -> binary_to_list(Content)
     end.
 
-forms(Text, Location, Found) ->
+%% Depth counts the conditional blocks around a form: the preprocessor may
+%% drop a tags attribute inside one, so it counts as malformed.
+forms(Text, Location, Depth, Found) ->
     case erl_scan:tokens([], Text, Location) of
-        {done, {ok, Tokens, End}, Rest} -> forms(Rest, End, attribute(Tokens) ++ Found);
-        {done, {error, _, End}, Rest} -> forms(Rest, End, Found);
-        {done, {eof, _}, _} -> Found;
-        {more, _} -> Found
+        {done, {ok, Tokens, End}, Rest} ->
+            {Next, Tags} = attribute(Tokens, Depth),
+            forms(Rest, End, Next, Tags ++ Found);
+        {done, {error, _, End}, Rest} ->
+            forms(Rest, End, Depth, Found);
+        {done, {eof, _}, _} ->
+            Found;
+        {more, _} ->
+            Found
     end.
 
-attribute([{'-', _}, {atom, _, tags}, {'(', _} | Rest]) ->
-    case lists:reverse(Rest) of
-        [{dot, Dot}, {')', _} | Inner] ->
-            [erl_parse:parse_term(lists:reverse(Inner, [{dot, Dot}]))];
-        _ ->
-            [error]
-    end;
-attribute(_Tokens) ->
-    [].
+attribute([{'-', _}, {'if', _} | _], Depth) ->
+    {Depth + 1, []};
+attribute([{'-', _}, {atom, _, Open} | _], Depth) when Open =:= ifdef; Open =:= ifndef ->
+    {Depth + 1, []};
+attribute([{'-', _}, {atom, _, endif} | _], Depth) ->
+    {max(Depth - 1, 0), []};
+attribute([{'-', _}, {atom, _, tags} | _], Depth) when Depth > 0 ->
+    {Depth, [error]};
+attribute([{'-', _}, {atom, _, tags} | Rest], Depth) ->
+    {Depth, [erl_parse:parse_term(Rest)]};
+attribute(_Tokens, Depth) ->
+    {Depth, []}.
 
 found([]) ->
     [];
 found([Attribute | Attributes]) ->
     joined(Attribute, found(Attributes)).
 
-joined(_Attribute, malformed) -> malformed;
+joined(_Attribute, malformed) ->
+    malformed;
 joined({ok, Tag}, Tags) when is_atom(Tag) -> lists:usort([atom_to_list(Tag) | Tags]);
-joined({ok, [_ | _] = List}, Tags) -> listed([Tag || Tag <- List, is_atom(Tag)], List, Tags);
-joined(_Attribute, _Tags) -> malformed.
-
-listed(Atoms, List, Tags) when length(Atoms) =:= length(List) ->
-    lists:usort([atom_to_list(Tag) || Tag <- Atoms] ++ Tags);
-listed(_Atoms, _List, _Tags) ->
+joined({ok, List}, Tags) when is_list(List) ->
+    case atoms(List) of
+        true -> lists:usort([atom_to_list(Tag) || Tag <- List] ++ Tags);
+        false -> malformed
+    end;
+joined(_Attribute, _Tags) ->
     malformed.
+
+atoms([]) -> true;
+atoms([Tag | Rest]) when is_atom(Tag) -> atoms(Rest);
+atoms(_List) -> false.
