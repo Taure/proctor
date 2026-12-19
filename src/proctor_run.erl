@@ -3,6 +3,7 @@
 
 -export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
 -export([complete/2, record/3, counted/2, picked/1, measured/3, flaky/3, retried/2, plural/2]).
+-export([covered/2, merged/3]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -155,7 +156,14 @@ measured(Kind, Suffix, State) ->
 -doc "Names the flaky tests of a run and writes them to `_build/test/proctor`.".
 -spec flaky(run(), [string()], rebar_state:t()) -> ok.
 flaky(#{kind := Kind}, Flaky, State) ->
-    _ = proctor_retry:written(Kind, Flaky, dir(State)),
+    case proctor_retry:written(Kind, Flaky, dir(State)) of
+        ok ->
+            ok;
+        {error, Reason} ->
+            rebar_api:warn("proctor: cannot write the flaky tests to ~ts: ~0tp", [
+                dir(State), Reason
+            ])
+    end,
     case Flaky of
         [] ->
             ok;
@@ -181,14 +189,49 @@ plural(1, Noun) -> "1 " ++ Noun;
 plural(Count, Noun) -> integer_to_list(Count) ++ " " ++ Noun ++ "s".
 
 -doc "A run that passed only when failed tests ran again records no timings.".
--spec retried(run(), boolean()) -> run().
-retried(#{record := true} = Run, true) ->
+-spec retried(run(), {{ok, term()} | {error, term()}, {ok, term()} | {error, term()}}) -> run().
+retried(#{record := true} = Run, {{error, _}, {ok, _}}) ->
     rebar_api:info(
         "proctor: no timings recorded, the run passed only when failed tests ran again", []
     ),
     Run#{record := false};
-retried(Run, _Retried) ->
+retried(Run, _Results) ->
     Run.
+
+-doc """
+Before a retry, keeps a copy of the coverage data of the runs so far: rebar3
+writes the data of the retry alone over it. `none` without coverage.
+""".
+-spec covered(proctor_timings:kind(), rebar_state:t()) -> none | file:filename().
+covered(Kind, State) ->
+    {Args, _} = rebar_state:command_parsed_args(State),
+    Data = coverdata(Kind, State),
+    Enabled =
+        proplists:get_value(cover, Args, false) =:= true orelse
+            rebar_state:get(State, cover_enabled, false) =:= true,
+    case Enabled andalso filelib:is_regular(Data) of
+        true ->
+            Aside = Data ++ ".before",
+            {ok, _} = file:copy(Data, Aside),
+            Aside;
+        false ->
+            none
+    end.
+
+-doc "After a retry, joins the coverage data kept by `covered/2` with that of the retry.".
+-spec merged(none | file:filename(), proctor_timings:kind(), rebar_state:t()) -> ok.
+merged(none, _Kind, _State) ->
+    ok;
+merged(Aside, Kind, State) ->
+    Data = coverdata(Kind, State),
+    _ = cover:start(),
+    ok = cover:import(Aside),
+    _ = [ok = cover:import(Data) || filelib:is_regular(Data)],
+    ok = cover:export(Data),
+    file:delete(Aside).
+
+coverdata(Kind, State) ->
+    filename:join([rebar_dir:base_dir(State), "cover", atom_to_list(Kind) ++ ".coverdata"]).
 
 -spec times(run(), file:filename()) -> ok.
 times(#{times := false}, _Measured) ->

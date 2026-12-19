@@ -33,6 +33,12 @@
     eunit_retries/1,
     eunit_retries_failed/1,
     eunit_retries_helper/1,
+    eunit_retries_late/1,
+    eunit_retries_unseen/1,
+    ct_retries_skipped/1,
+    ct_retries_logdir/1,
+    ct_retries_unrun/1,
+    eunit_retries_cover/1,
     ct_retries_unnamed/1,
     eunit_cover/1,
     eunit_parity/1,
@@ -80,6 +86,12 @@ groups() ->
         eunit_retries,
         eunit_retries_failed,
         eunit_retries_helper,
+        eunit_retries_late,
+        eunit_retries_unseen,
+        ct_retries_skipped,
+        ct_retries_logdir,
+        ct_retries_unrun,
+        eunit_retries_cover,
         ct_retries_unnamed,
         eunit_cover,
         eunit_parity,
@@ -677,6 +689,64 @@ eunit_retries_failed(Config) ->
         nomatch, string:find(Output, "They are flaky:\n  cart:cart_tests:flaky_test/0")
     ).
 
+%% A test that passed the first time and fails on a retry fails the run.
+eunit_retries_late(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["eunit", "--retries", "2"]),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "running 1 failed test again: cart:cart_tests:early_test/0")
+    ),
+    ?assertNotEqual(
+        nomatch,
+        string:find(
+            Output,
+            "passed the first time and failed when run again, so the run fails: cart:cart_tests:late_test/0"
+        )
+    ),
+    ?assertEqual(
+        ~"cart:cart_tests:early_test/0\n",
+        content(filename:join(Dir, "_build/test/proctor/eunit.flaky"))
+    ).
+
+%% A failed test the rerun no longer makes was not seen to run again.
+eunit_retries_unseen(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["eunit", "--retries", "1"]),
+    ?assertNotEqual(nomatch, string:find(Output, "were not seen to run again")),
+    ?assertEqual(nomatch, string:find(Output, "They are flaky")).
+
+%% A failed test case that skips itself on the retry did not pass.
+ct_retries_skipped(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["ct", "--retries", "1"]),
+    ?assertNotEqual(nomatch, string:find(Output, "so the run fails: flaky_SUITE:run")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "_build/test/proctor/ct.flaky"))).
+
+%% A rerun that skips the failed case in init_per_testcase passes without
+%% running it.
+ct_retries_unrun(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["ct", "--retries", "1"]),
+    ?assertNotEqual(nomatch, string:find(Output, "so the run fails: flaky_SUITE:run")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "_build/test/proctor/ct.flaky"))).
+
+ct_retries_logdir(Config) ->
+    Dir = dir(Config),
+    {0, Output} = proctor(Dir, ["ct", "--retries", "1", "--logdir", "elsewhere"]),
+    ?assertNotEqual(nomatch, string:find(Output, "running 1 failed test case again: a_SUITE:run")),
+    ?assert(filelib:is_dir(filename:join(Dir, "elsewhere"))).
+
+%% The retry runs one module; the coverage of the others stays.
+eunit_retries_cover(Config) ->
+    Dir = dir(Config),
+    {0, Output} = proctor(Dir, ["eunit", "--retries", "1", "--cover"]),
+    ?assertNotEqual(nomatch, string:find(Output, "running 1 failed test again")),
+    {0, Report} = rebar3(Dir, ["cover", "--verbose"]),
+    [
+        ?assertMatch({match, _}, re:run(Report, [Module, "\\s*\\|\\s*100%"]), Module)
+     || Module <- ["cart", "stock"]
+    ].
+
 %% A test the fun of another module makes runs under the module that lists
 %% it, so that is the module that runs again.
 eunit_retries_helper(Config) ->
@@ -945,6 +1015,63 @@ project(Case) when Case =:= ct_retries; Case =:= ct_retries_failed ->
                 Run, once("deep")
             ])
         ]
+    };
+project(eunit_retries_late) ->
+    Count =
+        "begin F = filename:join(hd(string:split(code:which(?MODULE), \"/_build/\", trailing)), "
+        "\"late.count\"), N = case file:read_file(F) of {ok, B} -> binary_to_integer(B); _ -> 0 end, "
+        "ok = file:write_file(F, integer_to_binary(N + 1)), N + 1 end",
+    (base())#{
+        "test/cart_tests.erl" => tests("cart_tests", [
+            io_lib:format("early_test() -> ~ts.", [once("early")]),
+            io_lib:format("late_test() -> true = 2 =/= ~ts.", [Count])
+        ])
+    };
+project(eunit_retries_unseen) ->
+    (base())#{
+        "test/cart_tests.erl" => tests("cart_tests", [
+            "fine_test() -> ok.",
+            "gone_test_() -> "
+            "Mark = filename:join(hd(string:split(code:which(?MODULE), \"/_build/\", trailing)), "
+            "\"gone.mark\"), case filelib:is_file(Mark) of true -> []; "
+            "false -> [?_test(begin ok = file:write_file(Mark, <<>>), error(first_run) end)] end."
+        ])
+    };
+project(ct_retries_skipped) ->
+    (base())#{
+        "test/flaky_SUITE.erl" => [
+            ~"-module(flaky_SUITE).\n-export([all/0, run/1]).\nall() -> [run].\n",
+            io_lib:format(
+                "run(_Config) -> try ~ts, {skip, later} catch error:first_run -> error(first) end.\n",
+                [once("run")]
+            )
+        ]
+    };
+project(ct_retries_unrun) ->
+    Mark =
+        "filename:join(hd(string:split(code:which(?MODULE), \"/_build/\", trailing)), \"run.mark\")",
+    (base())#{
+        "test/flaky_SUITE.erl" => [
+            ~"-module(flaky_SUITE).\n-export([all/0, run/1, init_per_testcase/2, end_per_testcase/2]).\n",
+            ~"all() -> [run].\nend_per_testcase(_, _) -> ok.\n",
+            io_lib:format(
+                "init_per_testcase(run, C) -> case filelib:is_file(~ts) of true -> {skip, later}; false -> C end.\n",
+                [Mark]
+            ),
+            io_lib:format("run(_Config) -> ~ts.\n", [once("run")])
+        ]
+    };
+project(ct_retries_logdir) ->
+    (base())#{"test/a_SUITE.erl" => suite("a_SUITE", once("run"))};
+project(eunit_retries_cover) ->
+    (base())#{
+        "src/stock.erl" => module("stock", "total(X) -> X + 1."),
+        "test/cart_tests.erl" => tests("cart_tests", [
+            "total_test() -> ?assertEqual(4, cart:total(2))."
+        ]),
+        "test/stock_tests.erl" => tests("stock_tests", [
+            io_lib:format("total_test() -> ~ts, ?assertEqual(2, stock:total(1)).", [once("stock")])
+        ])
     };
 project(eunit_retries_helper) ->
     (base())#{

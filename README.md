@@ -104,23 +104,27 @@ GitHub Actions each one is also a warning on the run. A test that fails every
 time fails the run, as without `--retries`.
 
 A failed test counts as flaky only when proctor saw it pass on a retry. A
-rerun that passes without having run it fails the run.
+rerun that passes without having run it fails the run, and so does a test
+case that skips itself on the retry: a skip is not a pass.
 
 Common Test runs the failed test cases again, with the groups around them,
-from the list rebar3 writes for `rebar3 ct --retry`: without
-`{ct_readable, false}` in `rebar.config`. That list is used only when it
-names as many test cases as Common Test counted failed and skipped; it leaves
-out a suite skipped for a missing `require`, for one. Otherwise nothing runs
-again and the run fails.
+from the list rebar3 writes for `rebar3 ct --retry` in the log directory:
+without `{ct_readable, false}` in `rebar.config`. That list is used only when
+it names as many test cases as Common Test counted failed and skipped. It
+leaves out a suite skipped for a missing `require`, and it names a test case
+that returned `{skip, _}`, which Common Test does not count. Otherwise
+nothing runs again and the run fails.
 
-EUnit runs the modules of the failed tests again, all of each module; a test
-that passed the first time and fails on the retry fails the run. A test is
+EUnit runs the modules of the failed tests again, all of each module. A test
+that passed before and fails on a retry fails the run, also when it passes on
+a later one. A test is
 named by the module that ran it and its function, such as
 `cart:cart_tests:total_test/0` for a test of `cart_tests` that `cart` runs.
 A test EUnit cancelled, as its setup failed, ends in `(cancelled)` and counts
 as run again when its module ran again.
 
-A run that passed only on a retry records no timings. With `--seed`, the seed
+With `--cover`, the coverage of the retries is added to that of the first
+run. A run that passed only on a retry records no timings. With `--seed`, the seed
 is printed when the first run fails, so the order that made a test fail can
 be run again. The names in a `.flaky` file come from the tests: read them as
 text, never as commands.

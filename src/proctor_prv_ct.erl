@@ -69,13 +69,14 @@ format_error(hooked) ->
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
-run(skip, _Run, _Built, _Options, State) ->
+run(skip, Run, _Built, _Options, State) ->
+    ok = proctor_run:flaky(Run, [], State),
     {ok, State};
 run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Suites = {suite, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(ct, State),
-    Spec = spec(State),
+    Spec = spec(Args, Options, State),
     ok = cleared(file:delete(Spec)),
     Narrowed = rebar_state:command_parsed_args(
         rebar_state:set(
@@ -88,7 +89,7 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     ok = proctor_run:replay(Run, First),
     {Result, Flaky} = retried(First, Run, Spec, Options, State),
     ok = proctor_run:flaky(Run, Flaky, State),
-    Recorded = proctor_run:retried(Run, element(1, First) =:= error),
+    Recorded = proctor_run:retried(Run, {First, Result}),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= proctor_run:counted(Run, Measured),
@@ -98,9 +99,15 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     end.
 
 %% rebar3 has Common Test name the failed test cases in this spec, for
-%% rebar3 ct --retry.
-spec(State) ->
-    filename:join([rebar_dir:base_dir(State), "logs", "retry.spec"]).
+%% rebar3 ct --retry, in the log directory.
+spec(Args, Options, State) ->
+    Logs =
+        case {proplists:get_value(logdir, Args), proplists:get_value(logdir, Options)} of
+            {undefined, undefined} -> filename:join(rebar_dir:base_dir(State), "logs");
+            {undefined, Dir} -> Dir;
+            {Dir, _} -> Dir
+        end,
+    filename:absname(filename:join(Logs, "retry.spec"), rebar_dir:root_dir(State)).
 
 cleared(ok) -> ok;
 cleared({error, enoent}) -> ok.
@@ -115,11 +122,11 @@ retried(Failed, #{retries := Retries} = Run, Spec, Options, State) when Retries 
             again(Names, Names, Retries, [], Run, Spec, Options, State);
         none ->
             {Failed, []};
-        {unnamed, Count} ->
+        {unnamed, Counts} ->
             rebar_api:warn(
                 "proctor: Common Test counted ~b failed or skipped test cases and named ~b, "
                 "so none runs again",
-                Count
+                Counts
             ),
             {Failed, []}
     end;
@@ -139,8 +146,9 @@ named({error, {rebar_prv_common_test, {failures_running_tests, {Failed, Skipped}
 named(_Result, _Spec) ->
     none.
 
-%% A failed test case passes only when the rerun passed and ran exactly the
-%% test cases it was given, as the hook counted them.
+%% A failed test case passes only when the rerun passed, ran exactly the
+%% test cases it was given, as the hook counted them, and rebar3 named none
+%% of them in a new spec: it names one that returned {skip, _} as well.
 again(First, Failing, Left, Seen, Run, Spec, Options, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Copy = proctor_run:measured(ct, ".spec", State),
@@ -157,19 +165,29 @@ again(First, Failing, Left, Seen, Run, Spec, Options, State) ->
         ),
         {[{spec, Copy} | without([suite, dir, group, testcase], Args)], Rest}
     ),
+    Aside = proctor_run:covered(ct, State),
     Result = rebar_prv_common_test:do(Again),
+    ok = proctor_run:merged(Aside, ct, State),
     Ran = ran(Measured) =:= length(Failing),
     case {Result, Ran, named(Result, Spec)} of
         {{ok, _}, true, _} ->
-            {Result, flaky(First, Failing ++ Seen)};
+            case proctor_retry:failed(Spec) of
+                none ->
+                    {Result, proctor_retry:flaky(First, Failing ++ Seen)};
+                {ok, Named} ->
+                    {
+                        {error, {proctor_retry, {not_rerun, Named}}},
+                        proctor_retry:flaky(First, (Failing -- Named) ++ Seen)
+                    }
+            end;
         {{ok, _}, false, _} ->
-            {{error, {proctor_retry, {not_rerun, Failing}}}, flaky(First, Seen)};
+            {{error, {proctor_retry, {not_rerun, Failing}}}, proctor_retry:flaky(First, Seen)};
         {{error, _}, true, {ok, Still}} when Left > 1 ->
             again(First, Still, Left - 1, (Failing -- Still) ++ Seen, Run, Spec, Options, State);
         {{error, _}, true, {ok, Still}} ->
-            {Result, flaky(First, (Failing -- Still) ++ Seen)};
+            {Result, proctor_retry:flaky(First, (Failing -- Still) ++ Seen)};
         {{error, _}, _, _} ->
-            {Result, flaky(First, Seen)}
+            {Result, proctor_retry:flaky(First, Seen)}
     end.
 
 ran(Measured) ->
@@ -177,9 +195,6 @@ ran(Measured) ->
         {ok, Detail} -> lists:sum([Tests || _ := {_, _, Tests} <- Detail]);
         {error, _} -> -1
     end.
-
-flaky(First, Passed) ->
-    [Name || Name <- First, lists:member(Name, Passed)].
 
 effective(Args, Options) when is_list(Options) ->
     case selected(Args) of

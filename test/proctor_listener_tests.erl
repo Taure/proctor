@@ -46,7 +46,7 @@ cancelled_test() ->
 
 failed_test() ->
     File = file("listener_failed"),
-    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), noted(File)),
     Failed = [
         {id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart_tests, total_test, 0}}
     ],
@@ -59,8 +59,8 @@ failed_test() ->
     ),
     Described = [{id, [1, 5]}, {reason, timeout}, {desc, ~"slow one\nsecond line"}],
     _ = proctor_listener:handle_cancel(test, Described, Setup),
-    Loose = proctor_listener:handle_end(test, [{id, [2]}, {status, {skipped, x}}], state(File)),
-    ?assertEqual(state(File), Loose),
+    Loose = proctor_listener:handle_end(test, [{id, [2]}, {status, {skipped, x}}], noted(File)),
+    ?assertEqual(noted(File), Loose),
     ?assertEqual(
         [
             {"", "setup"},
@@ -68,12 +68,22 @@ failed_test() ->
             {"cart", "setup (cancelled)"},
             {"cart", "slow one (cancelled)"}
         ],
-        proctor_retry:failures(File ++ ".failed")
+        proctor_retry:notes(File ++ ".failed")
     ),
-    ?assertEqual([{"cart", "other_test/0"}], proctor_retry:failures(File ++ ".passed")).
+    ?assertEqual([{"cart", "other_test/0"}], proctor_retry:notes(File ++ ".passed")).
 
 state(File) ->
-    #{file => File, current => none}.
+    #{file => File, notes => false, current => none}.
+
+noted(File) ->
+    (state(File))#{notes := true}.
+
+quiet_test() ->
+    File = file("listener_quiet"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Failed = [{id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart, x, 0}}],
+    _ = proctor_listener:handle_end(test, Failed, Started),
+    ?assertEqual([], proctor_retry:notes(File ++ ".failed")).
 
 module(Id, Name) ->
     [{id, Id}, {desc, unicode:characters_to_binary(["module '", Name, "'"])}].

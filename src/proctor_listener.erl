@@ -9,7 +9,8 @@ their number to `File.count`; the rest of the run time is setup and cleanup.
 EUnit reports a module that holds a single test as that test, so both forms
 are measured. Each test that fails or is cancelled goes to `File.failed`,
 and each that passes to `File.passed`, in the format of
-`proctor_retry:failure/3`, under the module being run.
+`proctor_retry:note/3`, under the module being run, when the listener is
+started with `[{file, File}, {notes, true}]`.
 `rebar3 proctor eunit` installs it on its own for `--record`, `--times` and
 `--retries`.
 """.
@@ -23,19 +24,26 @@ and each that passes to `File.passed`, in the format of
 
 -type state() :: #{
     file := file:filename(),
+    notes := boolean(),
     current := none | {term(), string(), integer(), non_neg_integer(), non_neg_integer()}
 }.
 
 -doc false.
--spec start(file:filename()) -> pid().
-start(File) ->
-    eunit_listener:start(?MODULE, File).
+-spec start(file:filename() | [{file, file:filename()} | {notes, boolean()}]) -> pid().
+start(Options) ->
+    eunit_listener:start(?MODULE, Options).
 
 -doc false.
--spec init(file:filename()) -> state().
-init(File) ->
+%% EUnit passes on what the report option holds.
+-spec init(dynamic()) -> state().
+init([{file, File}, {notes, Notes}]) when is_list(File), is_boolean(Notes) ->
+    started(File, Notes);
+init(File) when is_list(File) ->
+    started(File, false).
+
+started(File, Notes) ->
     receive
-        {start, _Reference} -> #{file => File, current => none}
+        {start, _Reference} -> #{file => File, notes => Notes, current => none}
     end.
 
 -doc false.
@@ -60,7 +68,7 @@ started(_Undecodable, _Data, State) ->
 -doc false.
 -spec handle_end(group | test, proplists:proplist(), state()) -> state().
 handle_end(test, Data, State) ->
-    ok = failed(proplists:get_value(status, Data), Data, State),
+    ok = noted(proplists:get_value(status, Data), Data, State),
     ended(test, Data, State);
 handle_end(group, Data, State) ->
     ended(group, Data, State).
@@ -84,12 +92,14 @@ ended(_Kind, _Data, State) ->
 %% A test is named under the module being run, the one --module runs again,
 %% and by its function, or by its description when it has no function. A
 %% test that a fun of another module makes keeps that module in its name.
-failed(ok, Data, #{file := File} = State) ->
-    ok = proctor_retry:failure(File ++ ".passed", unit(State), label(Data, State));
-failed({cancelled, _Reason}, Data, #{file := File} = State) ->
-    ok = proctor_retry:failure(File ++ ".failed", unit(State), label(Data, State) ++ ?CANCELLED);
-failed(_Status, Data, #{file := File} = State) ->
-    ok = proctor_retry:failure(File ++ ".failed", unit(State), label(Data, State)).
+noted(_Status, _Data, #{notes := false}) ->
+    ok;
+noted(ok, Data, #{file := File} = State) ->
+    ok = proctor_retry:note(File ++ ".passed", unit(State), label(Data, State));
+noted({cancelled, _Reason}, Data, #{file := File} = State) ->
+    ok = proctor_retry:note(File ++ ".failed", unit(State), label(Data, State) ++ ?CANCELLED);
+noted(_Status, Data, #{file := File} = State) ->
+    ok = proctor_retry:note(File ++ ".failed", unit(State), label(Data, State)).
 
 unit(#{current := {_, Name, _, _, _}}) -> Name;
 unit(#{current := none}) -> "".
@@ -136,7 +146,7 @@ handle_cancel(Kind, Data, State) ->
     Reason = proplists:get_value(reason, Data),
     ok =
         case Kind =:= test orelse Reason =/= undefined of
-            true -> failed({cancelled, Reason}, Data, State);
+            true -> noted({cancelled, Reason}, Data, State);
             false -> ok
         end,
     cancelled(Data, State).

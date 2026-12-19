@@ -46,13 +46,13 @@ failed_test() ->
 
 failures_test() ->
     File = scratch("eunit.failed"),
-    ?assertEqual([], proctor_retry:failures(File)),
-    ok = proctor_retry:failure(File, "cart_tests", "total_test/0"),
-    ok = proctor_retry:failure(File, "", "a test with spaces"),
-    ok = proctor_retry:failure(File, "cart_tests", "total_test/0"),
+    ?assertEqual([], proctor_retry:notes(File)),
+    ok = proctor_retry:note(File, "cart_tests", "total_test/0"),
+    ok = proctor_retry:note(File, "", "a test with spaces"),
+    ok = proctor_retry:note(File, "cart_tests", "total_test/0"),
     ?assertEqual(
         [{"", "a test with spaces"}, {"cart_tests", "total_test/0"}],
-        proctor_retry:failures(File)
+        proctor_retry:notes(File)
     ),
     ok = file:delete(File).
 
@@ -65,9 +65,9 @@ rerun_test() ->
     ?assertEqual(none, proctor_retry:rerun([{"cart_tests", "a/0"}, {"", "setup"}])).
 
 flaky_test() ->
-    ?assertEqual(["a", "c"], proctor_retry:flaky(["c", "b", "a"], ["b"])),
-    ?assertEqual([], proctor_retry:flaky(["a"], ["a"])),
-    ?assertEqual(["a"], proctor_retry:flaky(["a"], [])).
+    ?assertEqual(["b"], proctor_retry:flaky(["c", "b", "a"], ["b", "d"])),
+    ?assertEqual(["a"], proctor_retry:flaky(["a"], ["a"])),
+    ?assertEqual([], proctor_retry:flaky(["a"], [])).
 
 written_test() ->
     Dir = filename:dirname(scratch("ct.flaky")),

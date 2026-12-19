@@ -15,7 +15,7 @@ test.
 -include_lib("kernel/include/file.hrl").
 -include("proctor_retry.hrl").
 
--export([count/1, names/1, failed/1, failure/3, failures/1, rerun/1]).
+-export([count/1, names/1, failed/1, note/3, notes/1, rerun/1]).
 -export([flaky/2, unseen/3, written/3, escaped/1, format_error/1]).
 
 -define(LIMIT, 10).
@@ -49,17 +49,17 @@ failed(Spec) ->
             none
     end.
 
--doc "Adds a failed EUnit test to the failures file.".
--spec failure(file:filename_all(), string(), string()) -> ok | {error, term()}.
-failure(File, Module, Test) ->
+-doc "Adds an EUnit test to a file of failed or passed tests.".
+-spec note(file:filename_all(), string(), string()) -> ok | {error, term()}.
+note(File, Module, Test) ->
     case unicode:characters_to_binary([Module, $\s, Test, $\n]) of
         Line when is_binary(Line) -> file:write_file(File, Line, [append]);
         _ -> {error, {undecodable, Module, Test}}
     end.
 
--doc "Reads the failures file, as `{Module, Test}`.".
--spec failures(file:filename_all()) -> [{string(), string()}].
-failures(File) ->
+-doc "Reads a file of failed or passed tests, as `{Module, Test}`.".
+-spec notes(file:filename_all()) -> [{string(), string()}].
+notes(File) ->
     case file:read_file(File) of
         {ok, Content} ->
             lists:usort([
@@ -95,10 +95,10 @@ unseen(Failing, Passed, Failed) ->
     Ran = Passed ++ Failed,
     [Test || {Module, Name} = Test <- Failing, not seen(Test, Module, Name, Ran)].
 
--doc "The tests that failed first and passed in the end.".
--spec flaky([string()], [string()]) -> [string()].
-flaky(First, Last) ->
-    lists:usort(First) -- Last.
+-doc "The tests that failed first and were seen to pass on a retry.".
+-spec flaky([Test], [Test]) -> [Test].
+flaky(First, Passed) ->
+    [Test || Test <- First, lists:member(Test, Passed)].
 
 -doc "Writes the flaky tests to `Kind.flaky` in `Dir`, or removes that file when there are none.".
 -spec written(ct | eunit, [string()], file:filename_all()) -> ok | {error, term()}.
@@ -125,7 +125,12 @@ escaped(Name) ->
     lists:append([escape(Char) || Char <- Name]).
 
 -spec format_error(term()) -> iolist().
-format_error({not_rerun, Names}) ->
+format_error({failed_on_retry, Names}) when is_list(Names) ->
+    io_lib:format(
+        "These tests passed the first time and failed when run again, so the run fails: ~ts",
+        [lists:join(", ", Names)]
+    );
+format_error({not_rerun, Names}) when is_list(Names) ->
     io_lib:format(
         "These failed tests were not seen to run again, so the run fails: ~ts",
         [lists:join(", ", Names)]
