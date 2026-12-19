@@ -239,6 +239,61 @@ left_test() ->
     end,
     ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
 
+%% A test case runs with a tag of --only, or with no --only, and with none of
+%% --exclude. A group that empties leaves the groups that name it.
+tagged_test() ->
+    Suite = proctor_tagged,
+    Groups = Suite:groups(),
+    {ok, Fast} = proctor_cth:init(id, #{file => file("cth_fast"), exclude => [slow]}),
+    ?assertEqual(
+        [
+            {outer, [parallel], [{group, inner}, {deep, [], [db]}]},
+            {inner, [], [db]},
+            {held, []},
+            not_a_group
+        ],
+        proctor_cth:post_groups(Suite, Groups)
+    ),
+    ?assertEqual(
+        [plain, odd, broken, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), [])
+    ),
+    ok = proctor_cth:terminate(Fast),
+    {ok, Db} = proctor_cth:init(id, #{file => file("cth_db"), only => ["db", "none"]}),
+    ?assertEqual(
+        [
+            {outer, [parallel], [{group, inner}, {deep, [], [db]}]},
+            {inner, [], [db]},
+            {held, []},
+            not_a_group
+        ],
+        proctor_cth:post_groups(Suite, Groups)
+    ),
+    ?assertEqual([both, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), [])),
+    ok = proctor_cth:terminate(Db),
+    {ok, Also} = proctor_cth:init(id, #{file => file("cth_also"), only => [also], exclude => [db]}),
+    ?assertEqual(
+        [slow, {group, outer}, {testcase, slow, [{repeat, 2}]}, {group, held, [sequence]}],
+        proctor_cth:post_all(Suite, Suite:all(), [])
+    ),
+    [_ | _] = Defined = proctor_cth:post_groups(Suite, Groups),
+    ?assertEqual(
+        [{outer, [parallel], [slow, {group, inner}]}, {inner, [], [{group, held}]}, {held, [slow]}],
+        lists:droplast(Defined)
+    ),
+    ok = proctor_cth:terminate(Also),
+    ?assertEqual(Groups, proctor_cth:post_groups(Suite, Groups)),
+    ?assertEqual(Suite:all(), proctor_cth:post_all(Suite, Suite:all(), [])).
+
+%% A suite with no test case left never reaches init_per_suite: it is
+%% measured here, at no time.
+emptied_test() ->
+    File = file("cth_emptied"),
+    {ok, State} = proctor_cth:init(id, #{file => File, only => [none]}),
+    ?assertEqual([], proctor_cth:post_all(proctor_tagged, proctor_tagged:all(), [])),
+    ?assertEqual([], proctor_cth:post_all(a_SUITE, [], [])),
+    ok = proctor_cth:terminate(State),
+    ?assertEqual({ok, #{{ct, "proctor_tagged"} => {0, 0, 0}}}, proctor_timings:detail(File)).
+
 refused_test() ->
     File = file("cth_refused"),
     ?assertError(function_clause, proctor_cth:init(id, #{file => File, seed => -1})),
@@ -246,6 +301,8 @@ refused_test() ->
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{seed => 7}])),
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, seed => "7"}])),
     ?assertError(function_clause, apply(proctor_cth, init, [id, [{file, File}, {seed, 7}]])),
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, only => [1]}])),
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, exclude => slow}])),
     ?assertEqual(groups, proctor_cth:post_groups(a_SUITE, groups)),
     ?assertEqual([], proctor_cth:post_groups(a_SUITE, [])).
 

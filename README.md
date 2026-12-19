@@ -87,6 +87,36 @@ group. A group has its place under its name, so it stays there when its test
 cases change. Test cases named with `--case` run in the order given. The
 tests inside an EUnit module run in the order of the module.
 
+### Tags
+
+Common Test test cases can carry tags, in their info function or for the
+whole suite in `suite/0`:
+
+```erlang
+suite() -> [{tags, [db]}].
+
+import_everything() -> [{tags, [slow]}].
+import_everything(Config) -> ...
+```
+
+`--only slow` runs the test cases tagged `slow` and nothing else.
+`--exclude slow` runs all but those. Both take a list such as `slow,db`. A
+list in `rebar.config` is left out of every run unless `--only` names it:
+
+```erlang
+{proctor, [{exclude, [bench]}]}.
+```
+
+```
+rebar3 proctor ct              # everything but bench
+rebar3 proctor ct --only bench # the benchmarks
+```
+
+A group with no test case left does not run, nor does its `init_per_group`.
+Tags do not move a suite to another shard. `--record` is refused with
+`--only` or `--exclude`; the `exclude` list in `rebar.config` is part of every
+run, so recording with it is fine. Groups and EUnit tests have no tags.
+
 ### GitHub Actions
 
 ```yaml
@@ -241,6 +271,8 @@ committed timings file: map the names to your units and write the result with
 
 `{proctor_cth, #{file => File, seed => 4711}}` also runs the test cases of
 each suite in the order of that seed, which is `proctor_order:shuffle/3`.
+`only` and `exclude`, lists of tags, leave test cases out as `--only` and
+`--exclude` do.
 
 ```erlang
 {ok, Timings} = proctor_timings:load("proctor.timings"),

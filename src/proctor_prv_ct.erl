@@ -20,7 +20,7 @@ init(State) ->
         {desc,
             "Splits the Common Test suites into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 ct as well."},
-        {opts, proctor_run:options("suite") ++ providers:opts(Ct)}
+        {opts, proctor_run:options("suite") ++ proctor_run:tag_options() ++ providers:opts(Ct)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
@@ -49,7 +49,7 @@ format_error(Key) when Key =:= group; Key =:= testcase ->
 format_error(ct_opts) ->
     "ct_opts in rebar.config must be a list.";
 format_error(record) ->
-    "proctor does not take --record with --group or --case: "
+    "proctor does not take --record with --group, --case, --only or --exclude: "
     "the time would not be that of the whole suite.";
 format_error({home, Dir}) ->
     io_lib:format(
@@ -118,7 +118,8 @@ units(_Suites, _Dirs, _State, _Root) ->
     {error, {?MODULE, dirs}}.
 
 recordable(Args) ->
-    Narrowed = proplists:is_defined(group, Args) orelse proplists:is_defined(testcase, Args),
+    Narrowed =
+        [] =/= [Key || Key <- [group, testcase, only, exclude], proplists:is_defined(Key, Args)],
     case proplists:get_value(record, Args, false) =:= true andalso Narrowed of
         true -> {error, {?MODULE, record}};
         false -> ok
@@ -192,12 +193,18 @@ names(Names) ->
 name(Name) when is_atom(Name) -> atom_to_list(Name);
 name(Name) -> Name.
 
-hooked(#{record := false, times := false, seed := undefined}, _Measured, Options) ->
+hooked(
+    #{record := false, times := false, seed := undefined, only := [], exclude := []},
+    _Measured,
+    Options
+) ->
     Options;
-hooked(#{seed := undefined}, Measured, Options) ->
-    hook(Measured, Options);
-hooked(#{seed := Seed}, Measured, Options) ->
-    hook(#{file => Measured, seed => Seed}, Options).
+hooked(#{seed := Seed, only := Only, exclude := Exclude}, Measured, Options) ->
+    Setting = #{file => Measured, only => Only, exclude => Exclude},
+    case Seed of
+        undefined -> hook(Setting, Options);
+        _ -> hook(Setting#{seed => Seed}, Options)
+    end.
 
 hook(Setting, Options) ->
     Hooks = proplists:get_value(ct_hooks, Options, []),

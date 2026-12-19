@@ -22,6 +22,20 @@ seen. The seed is kept for the run in a persistent term, since Common Test
 hands no state to the callbacks that see the test cases, so one run in a node
 can be shuffled at a time. Give the hook as a start option: named in `suite/0`
 it starts after Common Test has read the test cases of that suite.
+
+With `only` and `exclude`, lists of tags, the hook leaves test cases out.
+A test case runs when it has one of the tags in `only` (or `only` is empty)
+and none of the tags in `exclude`. A test case has the tags of its info
+function and those of `suite/0`, given as `{tags, [Tag]}` with atoms:
+
+```erlang
+suite() -> [{tags, [db]}].
+slow() -> [{tags, [slow]}].
+```
+
+A group that has no test case left is left out where `all/0` or another
+group names it; its definition stays, with no members. Groups have no tags
+of their own. A suite with no test case left adds a time of 0 to `File`.
 """.
 
 -export([init/2, terminate/1, post_groups/2, post_all/3]).
@@ -34,18 +48,38 @@ it starts after Common Test has read the test cases of that suite.
     token := reference() | undefined
 }.
 
--define(SEED, {?MODULE, seed}).
+-type setting() :: #{
+    file := file:filename_all(),
+    seed := proctor_order:seed() | undefined,
+    only := [string()],
+    exclude := [string()]
+}.
+
+-type tag() :: atom() | string().
+
+-define(SETTING, {?MODULE, setting}).
 
 -type tests() :: [term()] | {skip, term()}.
 
 -type options() ::
-    file:filename_all() | #{file := file:filename_all(), seed => proctor_order:seed()}.
+    file:filename_all()
+    | #{
+        file := file:filename_all(),
+        seed => proctor_order:seed(),
+        only => [tag()],
+        exclude => [tag()]
+    }.
 
 -doc false.
 -spec init(term(), options()) -> {ok, state()}.
 init(_Id, #{file := File} = Options) ->
-    Token = seeded(maps:get(seed, Options, undefined)),
-    {ok, #{file => File, started => #{}, token => Token}};
+    Setting = #{
+        file => File,
+        seed => seed(maps:get(seed, Options, undefined)),
+        only => names(maps:get(only, Options, [])),
+        exclude => names(maps:get(exclude, Options, []))
+    },
+    {ok, #{file => File, started => #{}, token => claimed(Setting)}};
 init(Id, File) when is_binary(File) ->
     init(Id, #{file => File});
 init(Id, [Char | _] = File) when is_integer(Char) ->
@@ -54,9 +88,9 @@ init(Id, [Char | _] = File) when is_integer(Char) ->
 -doc false.
 -spec terminate(state()) -> ok.
 terminate(#{token := Token}) ->
-    case persistent_term:get(?SEED, undefined) of
-        {_Seed, _Run, Token} ->
-            _ = persistent_term:erase(?SEED),
+    case persistent_term:get(?SETTING, undefined) of
+        {_Setting, _Run, Token} ->
+            _ = persistent_term:erase(?SETTING),
             ok;
         _ ->
             ok
@@ -65,12 +99,14 @@ terminate(#{token := Token}) ->
 -doc false.
 -spec post_groups(module(), term()) -> term().
 post_groups(Suite, [_ | _] = Groups) ->
-    case seed() of
+    case setting() of
         undefined ->
             Groups;
-        Seed ->
+        #{seed := undefined} = Setting ->
+            defined(Groups, Suite, Setting);
+        #{seed := Seed} = Setting ->
             Held = held(listed(Suite)),
-            [group(Group, Suite, Seed, Held) || Group <- Groups]
+            [group(Group, Suite, Seed, Held) || Group <- defined(Groups, Suite, Setting)]
     end;
 post_groups(_Suite, Groups) ->
     Groups.
@@ -78,9 +114,10 @@ post_groups(_Suite, Groups) ->
 -doc false.
 -spec post_all(module(), tests(), [term()]) -> tests().
 post_all(Suite, Tests, _Groups) when is_list(Tests) ->
-    case seed() of
+    case setting() of
         undefined -> Tests;
-        Seed -> shuffled(Tests, Seed, Suite)
+        #{seed := undefined} = Setting -> kept(Tests, Suite, Setting);
+        #{seed := Seed} = Setting -> shuffled(kept(Tests, Suite, Setting), Seed, Suite)
     end;
 post_all(_Suite, Skip, _Groups) ->
     Skip.
@@ -134,6 +171,120 @@ measured(Suite, #{file := File, started := Started} = State) ->
             State#{started := maps:remove(Suite, Started)};
         #{} ->
             State
+    end.
+
+%% A setting with no tags reads no info function. A suite with nothing left
+%% never reaches init_per_suite, and takes no time on a run like this one.
+-spec kept([term()], module(), setting()) -> [term()].
+kept(Tests, _Suite, #{only := [], exclude := []}) ->
+    Tests;
+kept(Tests, Suite, #{file := File} = Setting) ->
+    Context = context(Suite, Setting),
+    case members(Tests, Context, emptied(groups(Suite), Context)) of
+        [] when Tests =/= [] ->
+            _ = proctor_timings:append(File, ct, atom_to_list(Suite), 0, 0, 0),
+            [];
+        Kept ->
+            Kept
+    end.
+
+-spec defined([term()], module(), setting()) -> [term()].
+defined(Groups, _Suite, #{only := [], exclude := []}) ->
+    Groups;
+defined(Groups, Suite, Setting) ->
+    Context = context(Suite, Setting),
+    Empty = emptied(Groups, Context),
+    [definition(Group, Context, Empty) || Group <- Groups].
+
+context(Suite, #{only := Only, exclude := Exclude}) ->
+    #{suite => Suite, tags => tags(Suite, suite), only => Only, exclude => Exclude}.
+
+%% A group that empties leaves the groups that name it with fewer members, so
+%% this repeats until no other group empties.
+emptied(Groups, Context) ->
+    emptied(Groups, Context, []).
+
+emptied(Groups, Context, Empty) ->
+    Now = lists:usort([
+        Name
+     || Group <- Groups,
+        {Name, Members} <- [named(Group)],
+        [] =:= members(Members, Context, Empty)
+    ]),
+    case Now of
+        Empty -> Empty;
+        _ -> emptied(Groups, Context, Now)
+    end.
+
+named({Name, Properties, Members}) when is_list(Properties), is_list(Members) -> {Name, Members};
+named({Name, Members}) when is_list(Members) -> {Name, Members};
+named(_Other) -> {none, [none]}.
+
+definition({Name, Properties, Members}, Context, Empty) when
+    is_list(Properties), is_list(Members)
+->
+    {Name, Properties, members(Members, Context, Empty)};
+definition({Name, Members}, Context, Empty) when is_list(Members) ->
+    {Name, members(Members, Context, Empty)};
+definition(Other, _Context, _Empty) ->
+    Other.
+
+members(Members, Context, Empty) ->
+    lists:append([member(Member, Context, Empty) || Member <- Members]).
+
+member({group, Name} = Group, _Context, Empty) ->
+    [Group || not lists:member(Name, Empty)];
+member({group, Name, _Properties} = Group, _Context, Empty) ->
+    [Group || not lists:member(Name, Empty)];
+member({group, Name, _Properties, _Subs} = Group, _Context, Empty) ->
+    [Group || not lists:member(Name, Empty)];
+member({testcase, Case, _Repeat} = Test, Context, _Empty) when is_atom(Case) ->
+    [Test || runs(Case, Context)];
+member({Name, Properties, Members}, Context, Empty) when is_list(Properties), is_list(Members) ->
+    case members(Members, Context, Empty) of
+        [] -> [];
+        Kept -> [{Name, Properties, Kept}]
+    end;
+member({Name, Members}, Context, Empty) when is_list(Members) ->
+    case members(Members, Context, Empty) of
+        [] -> [];
+        Kept -> [{Name, Kept}]
+    end;
+member(Case, Context, _Empty) when is_atom(Case) ->
+    [Case || runs(Case, Context)];
+member(Other, _Context, _Empty) ->
+    [Other].
+
+runs(Case, #{suite := Suite, tags := Common, only := Only, exclude := Exclude}) ->
+    Tags = Common ++ tags(Suite, Case),
+    (Only =:= [] orelse [] =/= [Tag || Tag <- Tags, lists:member(Tag, Only)]) andalso
+        [] =:= [Tag || Tag <- Tags, lists:member(Tag, Exclude)].
+
+%% The tags in an info function: that of a test case, or suite/0.
+-spec tags(module(), atom()) -> [string()].
+tags(Suite, Name) ->
+    case erlang:function_exported(Suite, Name, 0) of
+        true -> listed_tags(Suite, Name);
+        false -> []
+    end.
+
+listed_tags(Suite, Name) ->
+    try Suite:Name() of
+        Info when is_list(Info) ->
+            [atom_to_list(Tag) || {tags, Tags} <- Info, is_list(Tags), Tag <- Tags, is_atom(Tag)];
+        _ ->
+            []
+    catch
+        _:_ -> []
+    end.
+
+-spec groups(module()) -> [term()].
+groups(Suite) ->
+    try Suite:groups() of
+        Groups when is_list(Groups) -> Groups;
+        _ -> []
+    catch
+        _:_ -> []
     end.
 
 group({Name, Properties, Members}, Suite, Seed, Held) when
@@ -194,30 +345,55 @@ inner(_Sub) ->
 holds(Name, Properties) when is_list(Properties) -> [Name || ordered(Properties)];
 holds(_Name, _Properties) -> [].
 
-%% A run of Common Test has its own ct_util_server, so the seed that a run
-%% left behind is not taken for the seed of the next one. The first hook of a
-%% run to bring a seed owns it, and only that hook removes it: one named in
-%% suite/0 as well ends with its suite.
--spec seeded(term()) -> reference() | undefined.
-seeded(undefined) ->
+-spec seed(term()) -> proctor_order:seed() | undefined.
+seed(undefined) -> undefined;
+seed(Seed) when is_integer(Seed), Seed >= 0 -> Seed.
+
+-spec names(term()) -> [string()].
+names(Tags) when is_list(Tags) -> [name(Tag) || Tag <- Tags].
+
+-spec name(term()) -> string().
+name(Tag) when is_atom(Tag) -> atom_to_list(Tag);
+name([Char | _] = Tag) when is_integer(Char) -> text(Tag).
+
+-spec text(term()) -> string().
+text(Text) when is_list(Text) -> [Char || Char <- Text, is_integer(Char)].
+
+-spec file(term()) -> file:filename_all().
+file(File) when is_binary(File) -> File;
+file(File) when is_list(File) -> text(File).
+
+%% A run of Common Test has its own ct_util_server, so the setting that a run
+%% left behind is not taken for the setting of the next one. The first hook of
+%% a run to bring a seed or tags owns the setting, and only that hook removes
+%% it: one named in suite/0 as well ends with its suite.
+-spec claimed(setting()) -> reference() | undefined.
+claimed(#{seed := undefined, only := [], exclude := []}) ->
     undefined;
-seeded(Seed) when is_integer(Seed), Seed >= 0 ->
+claimed(Setting) ->
     Run = whereis(ct_util_server),
-    case persistent_term:get(?SEED, undefined) of
-        {_Seed, Run, _Token} ->
+    case persistent_term:get(?SETTING, undefined) of
+        {_Setting, Run, _Token} ->
             undefined;
         _ ->
             Token = make_ref(),
-            ok = persistent_term:put(?SEED, {Seed, Run, Token}),
+            ok = persistent_term:put(?SETTING, {Setting, Run, Token}),
             Token
     end.
 
--spec seed() -> proctor_order:seed() | undefined.
-seed() ->
+-spec setting() -> setting() | undefined.
+setting() ->
     Run = whereis(ct_util_server),
-    case persistent_term:get(?SEED, undefined) of
-        {Seed, Run, _Token} when is_integer(Seed), Seed >= 0 -> Seed;
-        _ -> undefined
+    case persistent_term:get(?SETTING, undefined) of
+        {#{file := File, seed := Seed, only := Only, exclude := Exclude}, Run, _Token} ->
+            #{
+                file => file(File),
+                seed => seed(Seed),
+                only => names(Only),
+                exclude => names(Exclude)
+            };
+        _ ->
+            undefined
     end.
 
 ordered(Properties) ->

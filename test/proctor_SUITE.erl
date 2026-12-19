@@ -24,6 +24,7 @@
     ct_merge/1,
     ct_seed/1,
     ct_seed_shards/1,
+    ct_tags/1,
     eunit_seed/1,
     eunit_cover/1,
     eunit_parity/1,
@@ -62,6 +63,7 @@ groups() ->
             ct_merge,
             ct_seed,
             ct_seed_shards,
+            ct_tags,
             eunit_seed,
             eunit_cover,
             eunit_parity,
@@ -245,8 +247,14 @@ ct_refused(Config) ->
         {["--suite", "test/a\nb_SUITE"], "cannot hold a comma or a control character"},
         {["--suite", "test/a\x{7F}b_SUITE"], "cannot hold a comma or a control character"},
         {["--dir", "."], "the root of an app or of the project"},
-        {["--record", "--group", "fast"], "does not take --record with --group or --case"},
-        {["--record", "--case", "run"], "does not take --record with --group or --case"}
+        {
+            ["--record", "--group", "fast"],
+            "does not take --record with --group, --case, --only or --exclude"
+        },
+        {
+            ["--record", "--case", "run"],
+            "does not take --record with --group, --case, --only or --exclude"
+        }
     ],
     [] = [
         Args
@@ -502,6 +510,59 @@ ct_seed_shards(Config) ->
         lists:sort(lists:append([chosen(Seeded) || {_, {0, Seeded}} <- Shards]))
     ).
 
+%% Tags leave test cases out inside the suites of the shard, and groups with
+%% nothing left; the exclude list in rebar.config gives way to --only.
+ct_tags(Config) ->
+    Dir = dir(Config),
+    {0, Default} = proctor(Dir, ["ct"]),
+    Plain = lists:sort(trace(Dir)),
+    {0, Slow} = proctor(Dir, ["ct", "--only", "slow"]),
+    OnlySlow = lists:sort(trace(Dir)),
+    {0, Fast} = proctor(Dir, ["ct", "--exclude", "slow"]),
+    NotSlow = lists:sort(trace(Dir)),
+    {0, Bench} = proctor(Dir, ["ct", "--only", "bench"]),
+    OnlyBench = lists:sort(trace(Dir)),
+    {0, _} = proctor(Dir, ["ct", "--only", "db, none", "--exclude", "slow"]),
+    Db = lists:sort(trace(Dir)),
+    {0, Seeded} = proctor(Dir, ["ct", "--exclude", "slow", "--seed", "7"]),
+    SeededFast = trace(Dir),
+    ?assertEqual(
+        [
+            ~"a_SUITE both",
+            ~"a_SUITE db",
+            ~"a_SUITE inner_slow",
+            ~"a_SUITE lone_db",
+            ~"a_SUITE plain",
+            ~"a_SUITE slow",
+            ~"a_SUITE slow"
+        ],
+        Plain
+    ),
+    ?assertEqual(7, passed(Default)),
+    ?assertNotEqual(nomatch, string:find(Default, "leaving out test cases tagged bench")),
+    ?assertEqual(
+        [~"a_SUITE both", ~"a_SUITE inner_slow", ~"a_SUITE slow", ~"a_SUITE slow"], OnlySlow
+    ),
+    ?assertEqual(4, passed(Slow)),
+    ?assertNotEqual(nomatch, string:find(Slow, "only test cases tagged slow")),
+    ?assertEqual([~"a_SUITE db", ~"a_SUITE lone_db", ~"a_SUITE plain"], NotSlow),
+    ?assertEqual(3, passed(Fast)),
+    ?assertNotEqual(nomatch, string:find(Fast, "leaving out test cases tagged bench, slow")),
+    ?assertEqual([~"b_SUITE run"], OnlyBench),
+    ?assertEqual(1, passed(Bench)),
+    ?assertEqual(nomatch, string:find(Bench, "leaving out")),
+    ?assertEqual([~"a_SUITE db", ~"a_SUITE lone_db"], Db),
+    ?assertEqual(NotSlow, lists:sort(SeededFast)),
+    ?assertEqual(digest(Default), digest(Seeded)),
+    ?assertEqual(digest(Default), digest(Slow)),
+    ?assert(
+        refused(proctor(Dir, ["ct", "--record", "--only", "slow"]), "does not take --record")
+    ),
+    {0, Recorded} = proctor(Dir, ["ct", "--record"]),
+    ?assertNotEqual(nomatch, string:find(Recorded, "recorded 2 of 2 suites")),
+    ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [\"bench\"]}]}.\n"]}),
+    ?assert(refused(proctor(Dir, ["ct"]), "with atoms for tags")).
+
 eunit_seed(Config) ->
     Dir = dir(Config),
     Units = [~"a", ~"b", ~"c", ~"cart", ~"d"],
@@ -703,6 +764,25 @@ project(Case) when Case =:= ct_seed; Case =:= ct_seed_shards ->
         "test/a_SUITE.erl" => tracing("a_SUITE"),
         "test/b_SUITE.erl" => tracing("b_SUITE"),
         "test/c_SUITE.erl" => tracing("c_SUITE")
+    };
+project(ct_tags) ->
+    (base())#{
+        "rebar.config" => [config(), ~"{proctor, [{exclude, [bench]}]}.\n"],
+        "test/a_SUITE.erl" => tagged(
+            "a_SUITE",
+            "",
+            "[plain, slow, db, both, {group, g}, {group, k}]",
+            "[{g, [], [inner_slow, {group, h}]}, {h, [], [lone_db]}, {k, [sequence], [slow]}]",
+            [
+                {plain, ""},
+                {slow, "slow"},
+                {db, "db"},
+                {both, "slow, db"},
+                {inner_slow, "slow"},
+                {lone_db, "db"}
+            ]
+        ),
+        "test/b_SUITE.erl" => tagged("b_SUITE", "bench", "[run]", "[]", [{run, ""}])
     };
 project(eunit_seed) ->
     Names = ["a", "b", "c", "d"],
@@ -925,6 +1005,24 @@ tracing(Name) ->
                     Case, note(io_lib:format("\"~ts ~ts\"", [Name, Case]))
                 ])
              || Case <- Cases
+            ]
+        ]
+    ).
+
+tagged(Name, SuiteTags, All, Groups, Cases) ->
+    io_lib:format(
+        "-module(~ts).\n-compile([export_all, nowarn_export_all]).\n"
+        "suite() -> [{tags, [~ts]}].\nall() -> ~ts.\ngroups() -> ~ts.\n~ts",
+        [
+            Name,
+            SuiteTags,
+            All,
+            Groups,
+            [
+                io_lib:format("~ts() -> [{tags, [~ts]}].\n~ts(_Config) -> ~ts\n", [
+                    Case, Tags, Case, note(io_lib:format("\"~ts ~ts\"", [Name, Case]))
+                ])
+             || {Case, Tags} <- Cases
             ]
         ]
     ).
