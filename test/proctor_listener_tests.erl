@@ -44,8 +44,46 @@ cancelled_test() ->
     ?assertEqual({ok, #{}}, proctor_timings:load(File)),
     ?assertEqual(ok, proctor_listener:terminate({ok, []}, Cancelled)).
 
+failed_test() ->
+    File = file("listener_failed"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), noted(File)),
+    Failed = [
+        {id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart_tests, total_test, 0}}
+    ],
+    Next = proctor_listener:handle_end(test, Failed, Started),
+    Passed = [{id, [1, 2]}, {status, ok}, {source, {cart, other_test, 0}}],
+    Kept = proctor_listener:handle_end(test, Passed, Next),
+    Unexplained = proctor_listener:handle_cancel(group, [{id, [1, 3]}, {reason, undefined}], Kept),
+    Setup = proctor_listener:handle_cancel(
+        group, [{id, [1, 4]}, {reason, {abort, x}}], Unexplained
+    ),
+    Described = [{id, [1, 5]}, {reason, timeout}, {desc, ~"slow one\nsecond line"}],
+    _ = proctor_listener:handle_cancel(test, Described, Setup),
+    Loose = proctor_listener:handle_end(test, [{id, [2]}, {status, {skipped, x}}], noted(File)),
+    ?assertEqual(noted(File), Loose),
+    ?assertEqual(
+        [
+            {"", "setup"},
+            {"cart", "cart_tests:total_test/0"},
+            {"cart", "setup (cancelled)"},
+            {"cart", "slow one (cancelled)"}
+        ],
+        proctor_retry:notes(File ++ ".failed")
+    ),
+    ?assertEqual([{"cart", "other_test/0"}], proctor_retry:notes(File ++ ".passed")).
+
 state(File) ->
-    #{file => File, current => none}.
+    #{file => File, notes => false, current => none}.
+
+noted(File) ->
+    (state(File))#{notes := true}.
+
+quiet_test() ->
+    File = file("listener_quiet"),
+    Started = proctor_listener:handle_begin(group, module([1], "cart"), state(File)),
+    Failed = [{id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart, x, 0}}],
+    _ = proctor_listener:handle_end(test, Failed, Started),
+    ?assertEqual([], proctor_retry:notes(File ++ ".failed")).
 
 module(Id, Name) ->
     [{id, Id}, {desc, unicode:characters_to_binary(["module '", Name, "'"])}].

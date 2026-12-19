@@ -18,6 +18,9 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor`, `proctor_prv_ct`, `proctor_prv_eunit`, `proctor_run`: the rebar3
   side. They narrow the run with `--suite` or `--module` and hand over to
   rebar3's own `ct` and `eunit` providers.
+- `proctor_retry`: `--retries`. Reads the failed tests (the Common Test
+  `retry.spec` rebar3 writes, the `.failed` file `proctor_listener` writes)
+  and names the flaky ones. The providers run the failed tests again.
 - `proctor_prv_merge`: `rebar3 proctor merge`, which joins the timings files
   that shard jobs recorded. The rule itself is `proctor_timings:combine/2`.
 
@@ -60,7 +63,10 @@ runs into shards of about equal run time, one shard for each CI job.
   machine-specific (absolute paths, directory order, time) may reach it.
 - Stale or missing timings may make shards uneven. They must never drop or
   repeat a test.
-- A run that failed never writes timings.
+- A run that failed never writes timings, nor does one that passed only on a
+  retry.
+- A retry never hides a test: every test that failed and then passed is
+  named as flaky, in the output and in `_build/test/proctor/<kind>.flaky`.
 - Provider `deps` stay `[{default, lock}]`, the same as rebar3's own test
   providers, so that test-profile dependencies are built.
 
@@ -79,8 +85,8 @@ runs into shards of about equal run time, one shard for each CI job.
 
 ## Roadmap
 
-Sharding is the first piece. Planned on the same recording layer: retries with
-flaky marking, a quarantine list, and coverage-based test selection.
+Sharding, random order, tags and retries with flaky marking are in. Planned:
+a quarantine list, and coverage-based test selection.
 
 ## Releases
 
