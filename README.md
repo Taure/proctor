@@ -182,7 +182,7 @@ sleep is long and flaky when it is short. `include/wait.hrl` waits for the
 thing itself:
 
 ```erlang
-{profiles, [{test, [{deps, [proctor]}]}]}.
+{profiles, [{test, [{deps, [{proctor, "~> 0.7"}]}]}]}.
 ```
 
 ```erlang
@@ -197,19 +197,30 @@ job_runs(_Config) ->
 `?wait_until(Expr)` evaluates `Expr` until it is `true` and returns `ok`.
 `?wait_match(Pattern, Expr)` evaluates `Expr` until its value matches
 `Pattern`, guard and bound variables included, and returns that value. Both
-check at once, then every 10 ms, and fail after 5 seconds, or after the
-timeout in milliseconds given as the last argument. The failure names the
+check at once, then every 10 ms, and fail after 4 seconds, or after the
+timeout in milliseconds given as the last argument. The default stays under
+the 5 seconds after which EUnit cancels a test; a longer wait in EUnit needs
+a `{timeout, Seconds, Test}` around the test. The failure names the
 module, line, expression and the last value:
 
 ```
 {wait_until_failed, [{module, jobs_SUITE}, {line, 12},
                      {expression, "jobs : state ( Id ) =:= completed"},
-                     {timeout, 5000}, {value, false}]}
+                     {timeout, 4000}, {value, false}]}
 ```
 
-Define `WAIT_INTERVAL` or `WAIT_TIMEOUT` before the include to change the
-defaults for a module. The macros expand in the test module and pass no fun
-to another one; they work in EUnit and Common Test, and nest.
+The last value is kept whole in the failure, and Common Test writes it to
+its logs. Wait on a field, such as `maps:get(status, State)`, rather than on
+a state that holds keys or tokens.
+
+An exception from `Expr` ends the wait at once; catch it in `Expr` to keep
+waiting. `Expr` runs to the end each time, so a slow one can run past the
+timeout.
+
+Define `PROCTOR_WAIT_INTERVAL` or `PROCTOR_WAIT_TIMEOUT` before the include
+to change the defaults for a module. The macros expand in the test module
+and pass no fun to another one; they work in EUnit and Common Test, and
+nest.
 
 ## How it splits
 

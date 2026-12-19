@@ -50,6 +50,41 @@ match_failed_test() ->
     ?assertEqual("{ error , busy }", proplists:get_value(expression, Info)),
     ?assertEqual({error, busy}, proplists:get_value(value, Info)).
 
+default_test() ->
+    ?assert(?PROCTOR_WAIT_TIMEOUT < 5000).
+
+timeout_once_test() ->
+    Counter = counters:new(1, []),
+    {wait_until_failed, Info} = failure(fun() ->
+        ?wait_until(false, begin
+            counters:add(Counter, 1, 1),
+            0
+        end)
+    end),
+    ?assertEqual(1, counters:get(Counter, 1)),
+    ?assertEqual(0, proplists:get_value(timeout, Info)).
+
+bad_timeout_test() ->
+    [
+        ?assertEqual({badarg, {timeout, Bad}}, failure(fun() -> ?wait_until(true, Bad) end))
+     || Bad <- [infinity, -1, 1.5]
+    ],
+    [
+        ?assertEqual({badarg, {timeout, Bad}}, failure(fun() -> ?wait_match(ok, ok, Bad) end))
+     || Bad <- [infinity, -1]
+    ].
+
+mailbox_test() ->
+    self() ! kept,
+    {wait_until_failed, _} = failure(fun() -> ?wait_until(false, 20) end),
+    ?assertEqual(
+        kept,
+        receive
+            Message -> Message
+        after 0 -> none
+        end
+    ).
+
 nested_test() ->
     ok = ?wait_until(ok =:= ?wait_until(true, 0), 0),
     ?assertEqual(1, ?wait_match(1, ?wait_match(1, 1, 0), 0)).
