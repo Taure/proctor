@@ -175,6 +175,42 @@ and pass it on:
       - run: rebar3 proctor ct --shard ${{ matrix.shard }}/4 --expect ${{ needs.plan.outputs.id }}
 ```
 
+## Waiting in tests
+
+A test that sleeps a fixed time to let something happen is slow when the
+sleep is long and flaky when it is short. `include/wait.hrl` waits for the
+thing itself:
+
+```erlang
+{profiles, [{test, [{deps, [proctor]}]}]}.
+```
+
+```erlang
+-include_lib("proctor/include/wait.hrl").
+
+job_runs(_Config) ->
+    {ok, Id} = jobs:insert(#{worker => mailer}),
+    ?wait_until(jobs:state(Id) =:= completed),
+    {ok, Pid} = ?wait_match({ok, _}, pool:checkout(), 1000).
+```
+
+`?wait_until(Expr)` evaluates `Expr` until it is `true` and returns `ok`.
+`?wait_match(Pattern, Expr)` evaluates `Expr` until its value matches
+`Pattern`, guard and bound variables included, and returns that value. Both
+check at once, then every 10 ms, and fail after 5 seconds, or after the
+timeout in milliseconds given as the last argument. The failure names the
+module, line, expression and the last value:
+
+```
+{wait_until_failed, [{module, jobs_SUITE}, {line, 12},
+                     {expression, "jobs : state ( Id ) =:= completed"},
+                     {timeout, 5000}, {value, false}]}
+```
+
+Define `WAIT_INTERVAL` or `WAIT_TIMEOUT` before the include to change the
+defaults for a module. The macros expand in the test module and pass no fun
+to another one; they work in EUnit and Common Test, and nest.
+
 ## How it splits
 
 - A unit is a Common Test suite or an EUnit module. A source module and its
