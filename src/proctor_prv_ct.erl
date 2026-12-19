@@ -20,7 +20,7 @@ init(State) ->
         {desc,
             "Splits the Common Test suites into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 ct as well."},
-        {opts, proctor_run:options("suite") ++ providers:opts(Ct)}
+        {opts, proctor_run:options("suite") ++ proctor_run:tag_options() ++ providers:opts(Ct)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
@@ -33,9 +33,11 @@ do(State) ->
         ok ?= refuse([spec, retry], Args),
         ok ?= refuse([spec, group, testcase], Options),
         ok ?= recordable(Args),
+        ok ?= named_cases(Args),
         {ok, Scope, Units, Built} ?=
             units(listed(suite, Args, Options), listed(dir, Args, Options), State, Root),
         {ok, Run} ?= proctor_run:plan(ct, Units, Scope, State),
+        ok ?= unhooked(Run, Options),
         run(proctor_run:announce(Run), Run, Built, Options, State)
     end.
 
@@ -49,7 +51,7 @@ format_error(Key) when Key =:= group; Key =:= testcase ->
 format_error(ct_opts) ->
     "ct_opts in rebar.config must be a list.";
 format_error(record) ->
-    "proctor does not take --record with --group or --case: "
+    "proctor does not take --record with --group, --case, --only or --exclude: "
     "the time would not be that of the whole suite.";
 format_error({home, Dir}) ->
     io_lib:format(
@@ -57,6 +59,13 @@ format_error({home, Dir}) ->
         "Use rebar3 ct.",
         [Dir]
     );
+format_error(case_tags) ->
+    "proctor does not take --group or --case with --only or --exclude: "
+    "Common Test runs a named group or test case without asking for the tags "
+    "of all of it.";
+format_error(hooked) ->
+    "proctor ct adds proctor_cth itself. Remove it from ct_hooks in ct_opts, "
+    "or run rebar3 ct.";
 format_error(dirs) ->
     "Only a single directory may be given together with suites.".
 
@@ -77,6 +86,7 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     ok = proctor_run:replay(Run, Result),
     maybe
         {ok, _} = Passed ?= Result,
+        ok ?= proctor_run:counted(Run, Measured),
         ok ?= proctor_run:complete(Run, proctor_files:built(Built)),
         ok ?= proctor_run:record(Run, Measured, State),
         Passed
@@ -118,11 +128,32 @@ units(_Suites, _Dirs, _State, _Root) ->
     {error, {?MODULE, dirs}}.
 
 recordable(Args) ->
-    Narrowed = proplists:is_defined(group, Args) orelse proplists:is_defined(testcase, Args),
+    Narrowed =
+        [] =/= [Key || Key <- [group, testcase, only, exclude], proplists:is_defined(Key, Args)],
     case proplists:get_value(record, Args, false) =:= true andalso Narrowed of
         true -> {error, {?MODULE, record}};
         false -> ok
     end.
+
+named_cases(Args) ->
+    Tagged = proplists:is_defined(only, Args) orelse proplists:is_defined(exclude, Args),
+    case Tagged andalso proctor_run:picked(Args) of
+        true -> {error, {?MODULE, case_tags}};
+        false -> ok
+    end.
+
+%% A proctor_cth of the project's own would take the seed and the tags of
+%% this run, or measure a suite with test cases left out for --record.
+unhooked(Run, Options) ->
+    Hooks = proplists:get_value(ct_hooks, Options, []),
+    Own = is_list(Hooks) andalso [] =/= [Hook || Hook <- Hooks, hook_module(Hook) =:= proctor_cth],
+    case Own andalso hooked(Run, none, []) =/= [] of
+        true -> {error, {?MODULE, hooked}};
+        false -> ok
+    end.
+
+hook_module(Hook) when is_tuple(Hook), tuple_size(Hook) >= 2 -> element(1, Hook);
+hook_module(Hook) -> Hook.
 
 found(Scope, Dirs, State, Root) ->
     Homes = homes(State, Root),
@@ -192,12 +223,18 @@ names(Names) ->
 name(Name) when is_atom(Name) -> atom_to_list(Name);
 name(Name) -> Name.
 
-hooked(#{record := false, times := false, seed := undefined}, _Measured, Options) ->
+hooked(
+    #{record := false, times := false, seed := undefined, only := [], exclude := []},
+    _Measured,
+    Options
+) ->
     Options;
-hooked(#{seed := undefined}, Measured, Options) ->
-    hook(Measured, Options);
-hooked(#{seed := Seed}, Measured, Options) ->
-    hook(#{file => Measured, seed => Seed}, Options).
+hooked(#{seed := Seed, only := Only, exclude := Exclude}, Measured, Options) ->
+    Setting = #{file => Measured, only => Only, exclude => Exclude},
+    case Seed of
+        undefined -> hook(Setting, Options);
+        _ -> hook(Setting#{seed => Seed}, Options)
+    end.
 
 hook(Setting, Options) ->
     Hooks = proplists:get_value(ct_hooks, Options, []),

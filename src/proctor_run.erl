@@ -1,8 +1,8 @@
 -module(proctor_run).
 -moduledoc false.
 
--export([options/1, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
--export([complete/2, record/3]).
+-export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
+-export([complete/2, record/3, counted/2, picked/1]).
 -export([format_error/1]).
 
 -export_type([run/0, scope/0]).
@@ -28,7 +28,9 @@
     listing := boolean(),
     record := boolean(),
     times := boolean(),
-    seed := undefined | proctor_order:seed()
+    seed := undefined | proctor_order:seed(),
+    only := [string()],
+    exclude := [string()]
 }.
 
 -spec options(string()) -> [tuple()].
@@ -46,6 +48,17 @@ options(Noun) ->
             "The word random picks a seed and prints it."},
         {plan, undefined, "plan", boolean, "Print every shard and the plan id, and run nothing."},
         {expect, undefined, "expect", string, "Fail unless the plan id equals this one."}
+    ].
+
+-spec tag_options() -> [tuple()].
+tag_options() ->
+    [
+        {only, undefined, "only", string,
+            "Run only the test cases with one of these tags, such as slow,db. "
+            "Overrides the exclude list in rebar.config for these tags."},
+        {exclude, undefined, "exclude", string,
+            "Leave out the test cases with one of these tags, besides those in the "
+            "exclude list in rebar.config."}
     ].
 
 -spec timings(rebar_state:t()) ->
@@ -66,6 +79,7 @@ plan(Kind, Units, Scope, State) ->
         {ok, Seed} ?= seed(proplists:get_value(seed, Args)),
         ok ?= delimited(Units),
         {ok, File, Timings} ?= timings(State),
+        {ok, Only, Exclude} ?= tagged(Kind, Args, rebar_state:get(State, proctor, [])),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
         Weights = proctor_plan:weights(Units, Known),
         Plan = proctor_plan:split(Weights, Count),
@@ -88,7 +102,9 @@ plan(Kind, Units, Scope, State) ->
             listing => proplists:get_value(plan, Args, false) =:= true,
             record => proplists:get_value(record, Args, false) =:= true,
             times => proplists:get_value(times, Args, false) =:= true,
-            seed => Seed
+            seed => Seed,
+            only => Only,
+            exclude => Exclude
         }}
     end.
 
@@ -114,6 +130,7 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
         Index, Count, length(Chosen), length(Units), noun(Kind), estimate(Chosen, Run), Digest
     ]),
     ok = seeded(Run),
+    ok = filtered(Run),
     rebar_api:info("proctor: running ~ts", [lists:join(", ", Chosen)]),
     run.
 
@@ -172,11 +189,15 @@ record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) -
     #{timings := Timings} = Run,
     maybe
         {ok, Found} ?= proctor_timings:load(Measured),
-        Names = proctor_timings:known(Kind, Found),
+        All = proctor_timings:known(Kind, Found),
+        Emptied = emptied(Measured),
+        Old = proctor_timings:known(Kind, Timings),
         Taken =
             #{
-                Unit => maps:get(named(Kind, Unit), Names)
-             || Unit <- Chosen, is_map_key(named(Kind, Unit), Names)
+                Unit => maps:get(named(Kind, Unit), All)
+             || Unit <- Chosen,
+                is_map_key(named(Kind, Unit), All),
+                not (lists:member(named(Kind, Unit), Emptied) andalso is_map_key(Unit, Old))
             },
         Merged = proctor_timings:merge(Kind, kept(Run), Taken, Timings),
         ok ?= proctor_timings:save(filename:join(rebar_dir:root_dir(State), File), Merged),
@@ -185,6 +206,29 @@ record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) -
         ])
     else
         {error, Reason} -> {error, {?MODULE, {timings, File, Reason}}}
+    end.
+
+-doc """
+After a run with tags, says how many test cases they left out. A run with
+`--only` that left every test case out fails when it is the only shard: no
+other shard can hold one, so a tag is misspelt or names nothing in the
+suites run.
+""".
+-spec counted(run(), file:filename()) -> ok | {error, {module(), term()}}.
+counted(#{only := [], exclude := []}, _Measured) ->
+    ok;
+counted(#{only := Only, count := Count}, Measured) ->
+    Counts = maps:values(proctor_timings:counts(Measured)),
+    Kept = lists:sum([Number || {Number, _} <- Counts]),
+    Left = lists:sum([Number || {_, Number} <- Counts]),
+    rebar_api:info("proctor: ~b of ~b test cases left out by tag", [Left, Kept + Left]),
+    case {Only, Kept} of
+        {[_ | _], 0} when Count =:= 1 ->
+            {error, {?MODULE, {unmatched, Only}}};
+        {[_ | _], 0} ->
+            rebar_api:warn("proctor: no test case in this shard has the tags in --only", []);
+        _ ->
+            ok
     end.
 
 -spec format_error(term()) -> iolist().
@@ -196,12 +240,20 @@ format_error({shard, Value}) ->
     );
 format_error({seed, Value}) ->
     io_lib:format("--seed takes a whole number from 0 to 4294967295, or random. Got ~0tp", [Value]);
+format_error({both, Tags}) when is_list(Tags) ->
+    io_lib:format("--only and --exclude both name ~ts", [lists:join(", ", Tags)]);
+format_error({unmatched, Only}) when is_list(Only) ->
+    io_lib:format(
+        "No test case has the tags in --only (~ts). Check their spelling, or the suites run",
+        [lists:join(", ", Only)]
+    );
 format_error({name, Unit}) ->
     io_lib:format("Cannot run ~0tp: a name cannot hold a comma or a control character", [Unit]);
 format_error({timings, File, Reason}) ->
     io_lib:format("Cannot use the timings file ~ts: ~0tp", [File, Reason]);
 format_error(config) ->
-    "The proctor entry in rebar.config must be a list such as [{timings, \"proctor.timings\"}].";
+    "The proctor entry in rebar.config must be a list such as "
+    "[{timings, \"proctor.timings\"}, {exclude, [bench]}], with atoms for tags.";
 format_error({expect, Expected, Digest}) ->
     io_lib:format(
         "The plan is ~ts but --expect says ~ts. This job sees other suites, modules, "
@@ -218,8 +270,8 @@ format_error({unreadable, Dir, Reason}) ->
     io_lib:format("Cannot read ~ts: ~0tp", [Dir, Reason]).
 
 configured(Config) when is_list(Config) ->
-    case proplists:get_value(timings, Config, ?TIMINGS) of
-        [Char | _] = File when is_integer(Char) -> {ok, File};
+    case {proplists:get_value(timings, Config, ?TIMINGS), excluded(Config)} of
+        {[Char | _] = File, {ok, _}} when is_integer(Char) -> {ok, File};
         _ -> {error, {?MODULE, config}}
     end;
 configured(_) ->
@@ -230,6 +282,52 @@ shard(Value) ->
         {ok, Shard} -> {ok, Shard};
         error -> {error, {?MODULE, {shard, Value}}}
     end.
+
+%% Tags name test cases of Common Test only. An exclude list in rebar.config
+%% gives way to --only, as a tag asked for by name is meant to run.
+tagged(eunit, _Args, _Config) ->
+    {ok, [], []};
+tagged(ct, Args, Config) ->
+    case picked(Args) of
+        true -> {ok, [], []};
+        false -> chosen(Args, Config)
+    end.
+
+-doc "Whether a run names its groups or test cases, which then run whatever their tags.".
+-spec picked(proplists:proplist()) -> boolean().
+picked(Args) ->
+    proplists:is_defined(group, Args) orelse proplists:is_defined(testcase, Args).
+
+chosen(Args, Config) ->
+    maybe
+        {ok, Default} ?= excluded(Config),
+        Only = given(proplists:get_value(only, Args)),
+        Exclude = given(proplists:get_value(exclude, Args)),
+        [] ?= [Tag || Tag <- Only, lists:member(Tag, Exclude)],
+        {ok, Only, lists:usort([Tag || Tag <- Default, not lists:member(Tag, Only)] ++ Exclude)}
+    else
+        [_ | _] = Both -> {error, {?MODULE, {both, Both}}};
+        {error, _} = Invalid -> Invalid
+    end.
+
+excluded(Config) when is_list(Config) ->
+    case proplists:get_value(exclude, Config, []) of
+        Tags when is_list(Tags) ->
+            Names = [atom_to_list(Tag) || Tag <- Tags, is_atom(Tag)],
+            case length(Names) =:= length(Tags) of
+                true -> {ok, Names};
+                false -> {error, {?MODULE, config}}
+            end;
+        _ ->
+            {error, {?MODULE, config}}
+    end;
+excluded(_Config) ->
+    {error, {?MODULE, config}}.
+
+given(undefined) ->
+    [];
+given(Value) ->
+    lists:usort([Tag || Part <- string:lexemes(Value, ","), Tag <- [string:trim(Part)], Tag =/= ""]).
 
 seed(undefined) ->
     {ok, undefined};
@@ -242,6 +340,17 @@ seed(Value) ->
 
 ordered(Units, undefined, _Kind) -> Units;
 ordered(Units, Seed, Kind) -> proctor_order:shuffle(Units, Seed, Kind).
+
+filtered(#{only := Only, exclude := Exclude}) ->
+    _ = [
+        rebar_api:info("proctor: only test cases tagged ~ts", [lists:join(", ", Only)])
+     || Only =/= []
+    ],
+    _ = [
+        rebar_api:info("proctor: leaving out test cases tagged ~ts", [lists:join(", ", Exclude)])
+     || Exclude =/= []
+    ],
+    ok.
 
 seeded(#{seed := undefined}) ->
     ok;
@@ -303,6 +412,12 @@ rest(More, Kind) when More > 0 ->
     rebar_api:console("~ts", [io_lib:format("and ~b more ~ts", [More, noun(Kind)])]);
 rest(_More, _Kind) ->
     ok.
+
+%% Suites that tags left with nothing to run: the 0 they took is no time to
+%% put in the place of one measured when they ran.
+-spec emptied(file:filename()) -> [proctor_plan:unit()].
+emptied(Measured) ->
+    [Unit || {ct, Unit} := {0, Left} <- proctor_timings:counts(Measured), Left > 0].
 
 planned(ct, Units) -> [filename:basename(Unit) || Unit <- Units];
 planned(eunit, Units) -> Units ++ lists:append([proctor_files:paired(Unit) || Unit <- Units]).

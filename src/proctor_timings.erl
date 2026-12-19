@@ -10,7 +10,7 @@ to be committed, so that every job of a commit splits by the same numbers.
 -include_lib("kernel/include/file.hrl").
 
 -export([load/1, save/2, save/3, append/4, known/2, merge/4, combine/2]).
--export([append/6, detail/1, clear/1]).
+-export([append/6, detail/1, clear/1, counted/5, counts/1]).
 
 -define(LIMIT, 1048576).
 
@@ -83,6 +83,30 @@ append(File, Kind, Unit, Millis, Inside, Tests) ->
         append(beside(File, ".count"), Kind, Unit, Tests)
     end.
 
+-doc """
+Adds how many test cases of a unit a run kept and left out, to `File.kept`
+and `File.left`.
+""".
+-spec counted(
+    file:filename_all(), kind(), proctor_plan:unit(), non_neg_integer(), non_neg_integer()
+) -> ok | {error, term()}.
+counted(File, Kind, Unit, Kept, Left) ->
+    maybe
+        ok ?= append(beside(File, ".kept"), Kind, Unit, Kept),
+        append(beside(File, ".left"), Kind, Unit, Left)
+    end.
+
+-doc "Loads what `counted/5` wrote, as `{Kept, Left}` for each unit; nothing when it wrote none.".
+-spec counts(file:filename_all()) ->
+    #{{kind(), proctor_plan:unit()} => {non_neg_integer(), non_neg_integer()}}.
+counts(File) ->
+    case {load(beside(File, ".kept")), load(beside(File, ".left"))} of
+        {{ok, Kept}, {ok, Left}} ->
+            #{Key => {Count, maps:get(Key, Left, 0)} || Key := Count <- Kept};
+        _ ->
+            #{}
+    end.
+
 -doc "Loads what `append/6` wrote: run time, time inside the tests and number of tests.".
 -spec detail(file:filename_all()) -> {ok, detail()} | {error, term()}.
 detail(File) ->
@@ -97,10 +121,13 @@ detail(File) ->
             }}
     end.
 
--doc "Removes a measurement file and the two files `append/6` keeps beside it.".
+-doc "Removes a measurement file and the files `append/6` and `counted/5` keep beside it.".
 -spec clear(file:filename_all()) -> ok.
 clear(File) ->
-    _ = [file:delete(Name) || Name <- [File, beside(File, ".tests"), beside(File, ".count")]],
+    _ = [
+        file:delete(Name)
+     || Name <- [File | [beside(File, Suffix) || Suffix <- [".tests", ".count", ".kept", ".left"]]]
+    ],
     ok.
 
 -doc "The timings of one kind, keyed by unit.".

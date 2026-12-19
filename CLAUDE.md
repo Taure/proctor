@@ -47,9 +47,13 @@ runs into shards of about equal run time, one shard for each CI job.
   releases: users write seeds down. `proctor_order_tests` pins it. In a suite
   the item is the name of the test case or of the group (`proctor_cth:key/1`),
   never the members or properties of a group.
-- `proctor_cth` keeps the seed in a persistent term, because `post_all/3` and
-  `post_groups/2` get no hook state. The term names the `ct_util_server` of
-  the run and the hook that put it there.
+- `proctor_cth` keeps the seed and the tags in a persistent term, because
+  `post_all/3` and `post_groups/2` get no hook state. The term names the
+  `ct_util_server` of the run and the hook that put it there.
+- Tags, like the seed, act inside a shard only and never reach the plan or
+  its id. They are read from the info functions of test cases and `suite/0`
+  at the time Common Test lists the test cases, never from source files.
+  A tag on the command line is compared as text and never made an atom.
 - Command-line selectors replace the ones in `ct_opts`, as in rebar3.
 - A narrowed run never removes timings of units it did not run.
 - The plan must be a function of unit names and the timings file only. Nothing

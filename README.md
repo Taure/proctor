@@ -87,6 +87,50 @@ group. A group has its place under its name, so it stays there when its test
 cases change. Test cases named with `--case` run in the order given. The
 tests inside an EUnit module run in the order of the module.
 
+### Tags
+
+Common Test test cases can carry tags, in their info function or for the
+whole suite in `suite/0`:
+
+```erlang
+suite() -> [{tags, [db]}].
+
+import_everything() -> [{tags, [slow]}].
+import_everything(Config) -> ...
+```
+
+`--only slow` runs the test cases tagged `slow` and nothing else.
+`--exclude slow` runs all but those. Both take a list such as `slow,db`. A
+list in `rebar.config` is left out of every run unless `--only` names it:
+
+```erlang
+{proctor, [{exclude, [bench]}]}.
+```
+
+```
+rebar3 proctor ct              # everything but bench
+rebar3 proctor ct --only bench # the benchmarks
+```
+
+After the run proctor says how many test cases the tags left out. A run
+with `--only` that left out every test case fails when it is the only shard,
+as a misspelt tag would otherwise pass with no tests; a shard of several only
+warns.
+
+A group with no test case left is not run where `all/0` or another group
+names it, so its `init_per_group` does not run either. An info function whose
+tags are not atoms leaves its test case in, and `{tags, slow}` counts as
+`{tags, [slow]}`. Tags do not move a suite to another shard.
+
+`--record` is refused with `--only` or `--exclude`; the `exclude` list in
+`rebar.config` is part of every run, so recording with it is fine. A suite
+the list leaves empty keeps the time it had, or gets 0 if it had none.
+`--group` and `--case` are refused with `--only` or `--exclude`, and the
+`exclude` list is not used with them: a group or test case named runs. A
+`proctor_cth` in the `ct_hooks` of `ct_opts` is refused whenever proctor
+installs its own (`--seed`, `--record`, `--times` or tags), as it would take
+over the run. Groups and EUnit tests have no tags.
+
 ### GitHub Actions
 
 ```yaml
@@ -170,8 +214,8 @@ eunit cart 310
 - Units that no longer exist are dropped on the next `--record` of the whole
   project. A run narrowed with `--suite`, `--dir`, `--module` or by `ct_opts`
   only updates what it ran.
-- `--record` is refused with `--group` or `--case`, which would store the time
-  of a part as that of the suite.
+- `--record` is refused with `--group`, `--case`, `--only` or `--exclude`,
+  which would store the time of a part as that of the suite.
 - Suite names are stored relative to the project root, however they were given.
 - Old timings make the shards less even. They never drop or repeat a test.
 - Set another path with `{proctor, [{timings, "ci/timings"}]}.` in `rebar.config`.
@@ -241,6 +285,11 @@ committed timings file: map the names to your units and write the result with
 
 `{proctor_cth, #{file => File, seed => 4711}}` also runs the test cases of
 each suite in the order of that seed, which is `proctor_order:shuffle/3`.
+`only` and `exclude`, lists of tags, leave test cases out as `--only` and
+`--exclude` do. The hook then also writes, beside `File`, how many test
+cases of each suite it kept (`File.kept`) and left out (`File.left`), and a
+time of 0 for a suite it left with none: nothing refuses to record such a
+run, so do not point it at the committed timings file.
 
 ```erlang
 {ok, Timings} = proctor_timings:load("proctor.timings"),

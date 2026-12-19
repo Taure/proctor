@@ -239,6 +239,106 @@ left_test() ->
     end,
     ?assertEqual(Cases, proctor_cth:post_all(a_SUITE, Cases, [])).
 
+%% A test case runs with a tag of --only, or with no --only, and with none of
+%% --exclude. A group that empties leaves the groups that name it.
+tagged_test() ->
+    Suite = proctor_tagged,
+    Groups = Suite:groups(),
+    hooked(#{file => file("cth_fast"), exclude => [slow]}, fun() ->
+        ?assertEqual(
+            [
+                {outer, [parallel], [{group, inner}, {deep, [], [db]}]},
+                {inner, [], [db]},
+                {held, []},
+                {spare, [], [lone]},
+                not_a_group
+            ],
+            proctor_cth:post_groups(Suite, Groups)
+        ),
+        ?assertEqual([plain, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), []))
+    end),
+    hooked(#{file => file("cth_db"), only => ["none", "db"]}, fun() ->
+        ?assertEqual(
+            [
+                {outer, [parallel], [{group, inner}, {deep, [], [db]}]},
+                {inner, [], [db]},
+                {held, []},
+                {spare, [], [lone]},
+                not_a_group
+            ],
+            proctor_cth:post_groups(Suite, Groups)
+        ),
+        ?assertEqual([both, {group, outer}], proctor_cth:post_all(Suite, Suite:all(), []))
+    end),
+    hooked(#{file => file("cth_also"), only => [also], exclude => [db]}, fun() ->
+        ?assertEqual(
+            [slow, {group, outer}, {testcase, slow, [{repeat, 2}]}, {group, held, [sequence]}],
+            proctor_cth:post_all(Suite, Suite:all(), [])
+        ),
+        ?assertEqual(
+            [
+                {outer, [parallel], [slow, {group, inner}]},
+                {inner, [], [{group, held}]},
+                {held, [slow]},
+                {spare, [], [lone]},
+                not_a_group
+            ],
+            proctor_cth:post_groups(Suite, Groups)
+        )
+    end),
+    ?assertEqual(Groups, proctor_cth:post_groups(Suite, Groups)),
+    ?assertEqual(Suite:all(), proctor_cth:post_all(Suite, Suite:all(), [])).
+
+%% Tags that are not atoms leave nothing out: that test runs, as it would
+%% without the hook, and a listing that cannot be read stays as it is.
+malformed_test() ->
+    Suite = proctor_tagged,
+    hooked(#{file => file("cth_malformed"), only => [slow]}, fun() ->
+        ?assertEqual([odd, broken], proctor_cth:post_all(Suite, [plain, odd, broken], [])),
+        %% [plain | odd] and [{held, [plain | slow]}], in the external term
+        %% format: eqWAlizer refuses an improper list written out.
+        Improper = binary_to_term(<<131, 108, 1:32, 119, 5, "plain", 119, 3, "odd">>),
+        ?assertEqual(Improper, apply(proctor_cth, post_all, [Suite, Improper, []])),
+        Held = binary_to_term(
+            <<131, 108, 1:32, 104, 2, 119, 4, "held", 108, 1:32, 119, 5, "plain", 119, 4, "slow",
+                106>>
+        ),
+        ?assertEqual(Held, proctor_cth:post_groups(Suite, Held))
+    end),
+    hooked(#{file => file("cth_malformed_fast"), exclude => [slow]}, fun() ->
+        ?assertEqual([plain, broken], proctor_cth:post_all(Suite, [plain, odd, broken], [])),
+        ?assertEqual(
+            [{group, outer, [], [{inner, [parallel], []}]}],
+            proctor_cth:post_all(
+                Suite,
+                [{group, outer, [], [{inner, [parallel], [{held, []}]}, {held, [sequence]}]}],
+                []
+            )
+        )
+    end).
+
+hooked(Setting, Test) ->
+    {ok, State} = proctor_cth:init(id, Setting),
+    try
+        Test()
+    after
+        proctor_cth:terminate(State)
+    end.
+
+%% A suite with no test case left never reaches init_per_suite: it is
+%% measured here, at no time.
+emptied_test() ->
+    File = file("cth_emptied"),
+    {ok, State} = proctor_cth:init(id, #{file => File, only => [none]}),
+    ?assertEqual([], proctor_cth:post_all(proctor_tagged, proctor_tagged:all(), [])),
+    ?assertEqual([], proctor_cth:post_all(a_SUITE, [], [])),
+    ok = proctor_cth:terminate(State),
+    ?assertEqual({ok, #{{ct, "proctor_tagged"} => {0, 0, 0}}}, proctor_timings:detail(File)),
+    %% lone is only in a group all/0 never names, so it is not counted.
+    ?assertEqual(
+        #{{ct, "proctor_tagged"} => {0, 4}, {ct, "a_SUITE"} => {0, 0}}, proctor_timings:counts(File)
+    ).
+
 refused_test() ->
     File = file("cth_refused"),
     ?assertError(function_clause, proctor_cth:init(id, #{file => File, seed => -1})),
@@ -246,6 +346,11 @@ refused_test() ->
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{seed => 7}])),
     ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, seed => "7"}])),
     ?assertError(function_clause, apply(proctor_cth, init, [id, [{file, File}, {seed, 7}]])),
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, only => [1]}])),
+    ?assertError(function_clause, apply(proctor_cth, init, [id, #{file => File, exclude => slow}])),
+    ?assertError(
+        {badtext, _}, apply(proctor_cth, init, [id, #{file => File, only => [[100, foo]]}])
+    ),
     ?assertEqual(groups, proctor_cth:post_groups(a_SUITE, groups)),
     ?assertEqual([], proctor_cth:post_groups(a_SUITE, [])).
 
