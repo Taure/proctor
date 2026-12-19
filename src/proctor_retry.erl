@@ -12,8 +12,11 @@ to a file beside its measurements, one per line: the module, a space and the
 test.
 """.
 
+-include_lib("kernel/include/file.hrl").
+-include("proctor_retry.hrl").
+
 -export([count/1, names/1, failed/1, failure/3, failures/1, rerun/1]).
--export([flaky/2, written/3, format_error/1]).
+-export([flaky/2, unseen/3, written/3, escaped/1, format_error/1]).
 
 -define(LIMIT, 10).
 
@@ -82,6 +85,16 @@ rerun(Failures) ->
         false -> {ok, lists:usort([Module || {Module, _} <- Failures])}
     end.
 
+-doc """
+The EUnit failures a rerun did not run, given what it saw pass and fail. A
+test is seen by its name; a cancelled one when its module ran again.
+""".
+-spec unseen([{string(), string()}], [{string(), string()}], [{string(), string()}]) ->
+    [{string(), string()}].
+unseen(Failing, Passed, Failed) ->
+    Ran = Passed ++ Failed,
+    [Test || {Module, Name} = Test <- Failing, not seen(Test, Module, Name, Ran)].
+
 -doc "The tests that failed first and passed in the end.".
 -spec flaky([string()], [string()]) -> [string()].
 flaky(First, Last) ->
@@ -98,10 +111,25 @@ written(Kind, Flaky, Dir) ->
     File = file(Kind, Dir),
     maybe
         ok ?= filelib:ensure_dir(File),
+        ok ?= plain(file:read_link_info(File)),
         file:write_file(File, [[Name, $\n] || Name <- Flaky])
     end.
 
+-doc """
+A test name as the text of a GitHub Actions workflow command: `%`, a carriage
+return and a line feed are escaped, so a name cannot start a command of its
+own.
+""".
+-spec escaped(string()) -> string().
+escaped(Name) ->
+    lists:append([escape(Char) || Char <- Name]).
+
 -spec format_error(term()) -> iolist().
+format_error({not_rerun, Names}) ->
+    io_lib:format(
+        "These failed tests were not seen to run again, so the run fails: ~ts",
+        [lists:join(", ", Names)]
+    );
 format_error({retries, Count}) ->
     io_lib:format("--retries takes a whole number from 0 to ~b. Got ~0tp", [?LIMIT, Count]).
 
@@ -133,6 +161,20 @@ split(Line) ->
         [Module, Test] -> {Module, Test};
         [Module] -> {Module, ""}
     end.
+
+plain({ok, #file_info{type = regular}}) -> ok;
+plain({ok, #file_info{}}) -> {error, not_a_file};
+plain({error, enoent}) -> ok;
+plain({error, _} = Error) -> Error.
+
+seen(Test, Module, Name, Ran) ->
+    lists:member(Test, Ran) orelse
+        (lists:suffix(?CANCELLED, Name) andalso lists:keymember(Module, 1, Ran)).
+
+escape($%) -> "%25";
+escape($\r) -> "%0D";
+escape($\n) -> "%0A";
+escape(Char) -> [Char].
 
 file(Kind, Dir) ->
     filename:join(Dir, atom_to_list(Kind) ++ ".flaky").

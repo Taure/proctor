@@ -32,6 +32,8 @@
     eunit_seed/1,
     eunit_retries/1,
     eunit_retries_failed/1,
+    eunit_retries_helper/1,
+    ct_retries_unnamed/1,
     eunit_cover/1,
     eunit_parity/1,
     eunit_paired/1,
@@ -77,6 +79,8 @@ groups() ->
         eunit_seed,
         eunit_retries,
         eunit_retries_failed,
+        eunit_retries_helper,
+        ct_retries_unnamed,
         eunit_cover,
         eunit_parity,
         eunit_paired,
@@ -659,7 +663,7 @@ eunit_retries(Config) ->
     ?assertNotEqual(nomatch, string:find(Output, "running 2 failed tests again")),
     ?assertNotEqual(nomatch, string:find(Output, "no timings recorded")),
     ?assertEqual(
-        ~"cart_tests:flaky_test/0\nstock:setup\n",
+        ~"cart:cart_tests:flaky_test/0\nstock:setup (cancelled)\n",
         content(filename:join(Dir, "_build/test/proctor/eunit.flaky"))
     ),
     ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))).
@@ -668,8 +672,31 @@ eunit_retries_failed(Config) ->
     Dir = dir(Config),
     {1, Output} = proctor(Dir, ["eunit", "--retries", "3"]),
     ?assertEqual(1, count(Output, "running 3 failed tests again")),
-    ?assertEqual(2, count(Output, "running 1 failed test again: cart_tests:broken_test/0")),
-    ?assertNotEqual(nomatch, string:find(Output, "They are flaky:\n  cart_tests:flaky_test/0")).
+    ?assertEqual(2, count(Output, "running 1 failed test again: cart:cart_tests:broken_test/0")),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "They are flaky:\n  cart:cart_tests:flaky_test/0")
+    ).
+
+%% A test the fun of another module makes runs under the module that lists
+%% it, so that is the module that runs again.
+eunit_retries_helper(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["eunit", "--retries", "1"]),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "running 1 failed test again: real_tests:checks:broken/0")
+    ),
+    ?assertEqual(nomatch, string:find(Output, "flaky")).
+
+%% Common Test skips a suite whose requirement is missing before rebar3's
+%% retry hook sees it, so the spec names fewer test cases than failed.
+ct_retries_unnamed(Config) ->
+    Dir = dir(Config),
+    {1, Output} = proctor(Dir, ["ct", "--retries", "1"]),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "counted 2 failed or skipped test cases and named 1")
+    ),
+    ?assertEqual(nomatch, string:find(Output, "running 1 failed")),
+    ?assertNot(filelib:is_file(filename:join(Dir, "_build/test/proctor/ct.flaky"))).
 
 eunit_seed(Config) ->
     Dir = dir(Config),
@@ -917,6 +944,20 @@ project(Case) when Case =:= ct_retries; Case =:= ct_retries_failed ->
             io_lib:format("run(_Config) -> ~ts.\ndeep(_Config) -> ~ts.\nfine(_Config) -> ok.\n", [
                 Run, once("deep")
             ])
+        ]
+    };
+project(eunit_retries_helper) ->
+    (base())#{
+        "test/checks.erl" => ~"-module(checks).\n-export([broken/0]).\nbroken() -> 1 = 2.\n",
+        "test/real_tests.erl" =>
+            ~"-module(real_tests).\n-export([all_test_/0]).\nall_test_() -> [fun checks:broken/0].\n"
+    };
+project(ct_retries_unnamed) ->
+    (base())#{
+        "test/a_SUITE.erl" => suite("a_SUITE", once("run")),
+        "test/b_SUITE.erl" => [
+            ~"-module(b_SUITE).\n-export([suite/0, all/0, run/1]).\n",
+            ~"suite() -> [{require, missing_key}].\nall() -> [run].\nrun(_Config) -> ok.\n"
         ]
     };
 project(Case) when Case =:= eunit_retries; Case =:= eunit_retries_failed ->

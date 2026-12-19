@@ -8,12 +8,15 @@ The time EUnit reports for the tests of the module goes to `File.tests` and
 their number to `File.count`; the rest of the run time is setup and cleanup.
 EUnit reports a module that holds a single test as that test, so both forms
 are measured. Each test that fails or is cancelled goes to `File.failed`,
-in the format of `proctor_retry:failure/3`.
+and each that passes to `File.passed`, in the format of
+`proctor_retry:failure/3`, under the module being run.
 `rebar3 proctor eunit` installs it on its own for `--record`, `--times` and
 `--retries`.
 """.
 
 -behaviour(eunit_listener).
+
+-include("proctor_retry.hrl").
 
 -export([start/1]).
 -export([init/1, handle_begin/3, handle_end/3, handle_cancel/3, terminate/2]).
@@ -78,26 +81,32 @@ ended(Kind, Data, #{file := File, current := {Id, Module, Start, Inside, Tests}}
 ended(_Kind, _Data, State) ->
     State.
 
-failed(ok, _Data, _State) ->
-    ok;
+%% A test is named under the module being run, the one --module runs again,
+%% and by its function, or by its description when it has no function. A
+%% test that a fun of another module makes keeps that module in its name.
+failed(ok, Data, #{file := File} = State) ->
+    ok = proctor_retry:failure(File ++ ".passed", unit(State), label(Data, State));
+failed({cancelled, _Reason}, Data, #{file := File} = State) ->
+    ok = proctor_retry:failure(File ++ ".failed", unit(State), label(Data, State) ++ ?CANCELLED);
 failed(_Status, Data, #{file := File} = State) ->
-    {Module, Test} = test(proplists:get_value(source, Data), Data, State),
-    _ = proctor_retry:failure(File ++ ".failed", Module, Test),
-    ok.
+    ok = proctor_retry:failure(File ++ ".failed", unit(State), label(Data, State)).
 
-test({Module, Function, Arity}, _Data, _State) when
-    is_atom(Module), is_atom(Function), is_integer(Arity)
-->
-    {atom_to_list(Module), io_lib:format("~ts/~b", [Function, Arity])};
-test(_Source, Data, #{current := Current}) ->
-    Module =
-        case Current of
-            {_, Name, _, _, _} -> Name;
-            none -> ""
-        end,
-    case proplists:get_value(desc, Data) of
-        Desc when is_binary(Desc) -> {Module, line(Desc)};
-        _ -> {Module, "setup"}
+unit(#{current := {_, Name, _, _, _}}) -> Name;
+unit(#{current := none}) -> "".
+
+label(Data, State) ->
+    case proplists:get_value(source, Data) of
+        {Module, Function, Arity} when is_atom(Module), is_atom(Function), is_integer(Arity) ->
+            Own = atom_to_list(Module) =:= unit(State),
+            lists:flatten([
+                [[atom_to_list(Module), $:] || not Own],
+                io_lib:format("~ts/~b", [Function, Arity])
+            ]);
+        _ ->
+            case proplists:get_value(desc, Data) of
+                Desc when is_binary(Desc) -> line(Desc);
+                _ -> "setup"
+            end
     end.
 
 written(File, Module, Start, Inside, Tests) ->

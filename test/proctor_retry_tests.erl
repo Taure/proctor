@@ -78,6 +78,34 @@ written_test() ->
     ok = proctor_retry:written(ct, [], Dir),
     ?assertNot(filelib:is_file(File)).
 
+written_link_test() ->
+    File = scratch("eunit.flaky"),
+    Target = scratch("elsewhere"),
+    ok = file:write_file(Target, ~"kept"),
+    ok = file:make_symlink(Target, File),
+    ?assertEqual(
+        {error, not_a_file}, proctor_retry:written(eunit, ["m:t/0"], filename:dirname(File))
+    ),
+    ?assertEqual({ok, ~"kept"}, file:read_file(Target)),
+    ok = file:delete(File).
+
+unseen_test() ->
+    Failing = [
+        {"cart", "a/0"},
+        {"cart", "setup (cancelled)"},
+        {"stock", "b/0"},
+        {"price", "setup (cancelled)"}
+    ],
+    ?assertEqual(
+        [{"stock", "b/0"}, {"price", "setup (cancelled)"}],
+        proctor_retry:unseen(Failing, [{"cart", "a/0"}, {"cart", "c/0"}], [{"other", "b/0"}])
+    ),
+    ?assertEqual([], proctor_retry:unseen(Failing, [], Failing)).
+
+escaped_test() ->
+    ?assertEqual("a_SUITE:run", proctor_retry:escaped("a_SUITE:run")),
+    ?assertEqual("x%0D::add-mask::y%0A%25", proctor_retry:escaped("x\r::add-mask::y\n%")).
+
 scratch(Name) ->
     File = filename:absname(filename:join(["_build", "test", "proctor_retry_tests", Name])),
     ok = filelib:ensure_dir(File),

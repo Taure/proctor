@@ -75,7 +75,7 @@ retried({error, _} = Failed, #{retries := Retries}, Measured, State) when Retrie
     Failures = proctor_retry:failures(failed(Measured)),
     case proctor_retry:rerun(Failures) of
         {ok, Modules} ->
-            again(names(Failures), Failures, Modules, Retries, State);
+            again(Failures, Failures, Modules, Retries, [], State);
         none ->
             rebar_api:warn("proctor: EUnit named no failed test to run again", []),
             {Failed, []}
@@ -83,7 +83,9 @@ retried({error, _} = Failed, #{retries := Retries}, Measured, State) when Retrie
 retried(Result, _Run, _Measured, _State) ->
     {Result, []}.
 
-again(First, Failing, Modules, Left, State) ->
+%% A failed test passes only when the listener saw it pass on a retry: a
+%% rerun that passes without running it proves nothing.
+again(First, Failing, Modules, Left, Seen, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Measured = proctor_run:measured(eunit, ".retried", State),
     Options = reported(true, Measured, Args, rebar_state:get(State, eunit_opts, [])),
@@ -95,13 +97,26 @@ again(First, Failing, Modules, Left, State) ->
         {lists:keystore(module, 1, Args, {module, lists:append(lists:join(",", Modules))}), Rest}
     ),
     Result = rebar_prv_eunit:do(Again),
+    Passed = proctor_retry:failures(passed(Measured)),
     Failures = proctor_retry:failures(failed(Measured)),
-    case {Result, proctor_retry:rerun(Failures)} of
-        {{ok, _}, _} -> {Result, First};
-        {{error, _}, {ok, Next}} when Left > 1 -> again(First, Failures, Next, Left - 1, State);
-        {{error, _}, {ok, _}} -> {Result, proctor_retry:flaky(First, names(Failures))};
-        {{error, _}, none} -> {Result, []}
+    Unseen = proctor_retry:unseen(Failing, Passed, Failures),
+    Now = ((Failing -- Unseen) -- Failures) ++ Seen,
+    Flaky = names([Test || Test <- First, lists:member(Test, Now)]),
+    case {Unseen, Result, proctor_retry:rerun(Failures)} of
+        {[_ | _] = Unseen, _, _} ->
+            {{error, {proctor_retry, {not_rerun, names(Unseen)}}}, Flaky};
+        {[], {ok, _}, none} ->
+            {Result, Flaky};
+        {[], _, {ok, Next}} when Left > 1 ->
+            again(First, Failures, Next, Left - 1, Now, State);
+        {[], {ok, _}, {ok, _}} ->
+            {{error, {proctor_retry, {not_rerun, names(Failures)}}}, Flaky};
+        {[], {error, _}, _} ->
+            {Result, Flaky}
     end.
+
+passed(Measured) ->
+    Measured ++ ".passed".
 
 failed(Measured) ->
     Measured ++ ".failed".

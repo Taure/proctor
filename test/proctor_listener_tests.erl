@@ -51,7 +51,7 @@ failed_test() ->
         {id, [1, 1]}, {status, {error, {error, bad, []}}}, {source, {cart_tests, total_test, 0}}
     ],
     Next = proctor_listener:handle_end(test, Failed, Started),
-    Passed = [{id, [1, 2]}, {status, ok}, {source, {cart_tests, other_test, 0}}],
+    Passed = [{id, [1, 2]}, {status, ok}, {source, {cart, other_test, 0}}],
     Kept = proctor_listener:handle_end(test, Passed, Next),
     Unexplained = proctor_listener:handle_cancel(group, [{id, [1, 3]}, {reason, undefined}], Kept),
     Setup = proctor_listener:handle_cancel(
@@ -62,9 +62,15 @@ failed_test() ->
     Loose = proctor_listener:handle_end(test, [{id, [2]}, {status, {skipped, x}}], state(File)),
     ?assertEqual(state(File), Loose),
     ?assertEqual(
-        [{"", "setup"}, {"cart", "setup"}, {"cart", "slow one"}, {"cart_tests", "total_test/0"}],
+        [
+            {"", "setup"},
+            {"cart", "cart_tests:total_test/0"},
+            {"cart", "setup (cancelled)"},
+            {"cart", "slow one (cancelled)"}
+        ],
         proctor_retry:failures(File ++ ".failed")
-    ).
+    ),
+    ?assertEqual([{"cart", "other_test/0"}], proctor_retry:failures(File ++ ".passed")).
 
 state(File) ->
     #{file => File, current => none}.

@@ -166,7 +166,9 @@ flaky(#{kind := Kind}, Flaky, State) ->
             ),
             _ = [
                 rebar_api:console(
-                    "::warning title=Flaky test::~ts failed and then passed when run again", [Name]
+                    "::warning title=Flaky test::~ts failed and then passed when run again", [
+                        proctor_retry:escaped(Name)
+                    ]
                 )
              || os:getenv("GITHUB_ACTIONS") =:= "true", Name <- Flaky
             ],

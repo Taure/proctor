@@ -123,7 +123,8 @@ detail(File) ->
 
 -doc """
 Removes a measurement file and the files `append/6` and `counted/5` keep
-beside it, and the failures `m:proctor_listener` writes to `File.failed`.
+beside it, and the tests `m:proctor_listener` writes to `File.failed` and
+`File.passed`.
 """.
 -spec clear(file:filename_all()) -> ok.
 clear(File) ->
@@ -131,7 +132,10 @@ clear(File) ->
         file:delete(Name)
      || Name <- [
             File
-            | [beside(File, Suffix) || Suffix <- [".tests", ".count", ".kept", ".left", ".failed"]]
+            | [
+                beside(File, Suffix)
+             || Suffix <- [".tests", ".count", ".kept", ".left", ".failed", ".passed"]
+            ]
         ]
     ],
     ok.

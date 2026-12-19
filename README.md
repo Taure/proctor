@@ -103,13 +103,27 @@ line, so that CI can keep them; the file is gone after a run with none. On
 GitHub Actions each one is also a warning on the run. A test that fails every
 time fails the run, as without `--retries`.
 
+A failed test counts as flaky only when proctor saw it pass on a retry. A
+rerun that passes without having run it fails the run.
+
 Common Test runs the failed test cases again, with the groups around them,
 from the list rebar3 writes for `rebar3 ct --retry`: without
-`{ct_readable, false}` in `rebar.config`. EUnit runs the modules of the
-failed tests again, all of each module; a test that passed the first time and
-fails on the retry fails the run. A run that passed only on a retry records no
-timings. With `--seed`, the seed is printed when the first run fails, so the
-order that made a test fail can be run again.
+`{ct_readable, false}` in `rebar.config`. That list is used only when it
+names as many test cases as Common Test counted failed and skipped; it leaves
+out a suite skipped for a missing `require`, for one. Otherwise nothing runs
+again and the run fails.
+
+EUnit runs the modules of the failed tests again, all of each module; a test
+that passed the first time and fails on the retry fails the run. A test is
+named by the module that ran it and its function, such as
+`cart:cart_tests:total_test/0` for a test of `cart_tests` that `cart` runs.
+A test EUnit cancelled, as its setup failed, ends in `(cancelled)` and counts
+as run again when its module ran again.
+
+A run that passed only on a retry records no timings. With `--seed`, the seed
+is printed when the first run fails, so the order that made a test fail can
+be run again. The names in a `.flaky` file come from the tests: read them as
+text, never as commands.
 
 A retry hides a test that fails only now and then; naming it is what keeps it
 from being forgotten. Look at the list, and fix the tests on it.
