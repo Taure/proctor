@@ -174,7 +174,25 @@ the list leaves empty keeps the time it had, or gets 0 if it had none.
 `exclude` list is not used with them: a group or test case named runs. A
 `proctor_cth` in the `ct_hooks` of `ct_opts` is refused whenever proctor
 installs its own (`--seed`, `--record`, `--times` or tags), as it would take
-over the run. Groups and EUnit tests have no tags.
+over the run. Groups have no tags.
+
+An EUnit module is tagged with an attribute, and `rebar3 proctor eunit` takes
+`--only`, `--exclude` and the `exclude` list in `rebar.config` as for
+Common Test:
+
+```erlang
+-module(price_bench_tests).
+-tags([bench]).
+```
+
+A module is run or left out as a whole, with the tags of `M` and `M_tests`
+together when the two run as one. proctor reads the attribute from the source
+file, as it picks the modules before rebar3 compiles them. A module whose tags
+are not atoms, or stand inside `-ifdef`, `-ifndef` or `-if`, runs, and does
+not count as a match for `--only`; that includes `-ifdef(TEST)`. Tags in an
+included `.hrl` file are not seen. `--record` is refused with `--only` or
+`--exclude` here as well; a module the `exclude` list leaves out keeps the
+time it had.
 
 ### GitHub Actions
 

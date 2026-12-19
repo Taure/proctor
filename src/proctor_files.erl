@@ -3,7 +3,9 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([suites/2, modules/4, built/1, tested/2, relative/2, inside/2, single/1, paired/1]).
+-export([
+    suites/2, modules/4, sources/3, built/1, tested/2, relative/2, inside/2, single/1, paired/1
+]).
 
 -export_type([unreadable/0]).
 
@@ -89,6 +91,22 @@ inside(Path, Home) ->
     case lists:prefix(HomeParts, PathParts) of
         true -> {ok, join(lists:nthtail(length(HomeParts), PathParts))};
         false -> error
+    end.
+
+-spec sources(file:filename(), [{file:filename(), boolean()}], [file:filename()]) ->
+    {ok, #{string() => [file:filename_all()]}} | {error, unreadable()}.
+sources(Root, Sources, Tests) ->
+    try
+        Files =
+            [
+                File
+             || {Dir, Recursive} <- Sources, File <- files(filename:join(Root, Dir), Recursive)
+            ] ++
+                [File || Dir <- Tests, File <- files(filename:join(Root, Dir), true)],
+        Erl = [File || File <- Files, filename:extension(File) =:= ".erl"],
+        {ok, maps:groups_from_list(fun module/1, Erl)}
+    catch
+        throw:{unreadable, _, _} = Reason -> {error, Reason}
     end.
 
 -spec single([string()]) -> [string()].

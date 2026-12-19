@@ -30,6 +30,7 @@
     ct_retries/1,
     ct_retries_failed/1,
     eunit_seed/1,
+    eunit_tags/1,
     eunit_retries/1,
     eunit_retries_failed/1,
     eunit_retries_helper/1,
@@ -83,6 +84,7 @@ groups() ->
         ct_retries,
         ct_retries_failed,
         eunit_seed,
+        eunit_tags,
         eunit_retries,
         eunit_retries_failed,
         eunit_retries_helper,
@@ -610,7 +612,9 @@ ct_tags(Config) ->
         nomatch, string:find(content(filename:join(Dir, "proctor.timings")), "ct test/b_SUITE 348")
     ),
     {1, Misspelt} = proctor(Dir, ["ct", "--only", "slwo"]),
-    ?assertNotEqual(nomatch, string:find(Misspelt, "No test case has the tags in --only (slwo)")),
+    ?assertNotEqual(
+        nomatch, string:find(Misspelt, "No test case or module has the tags in --only (slwo)")
+    ),
     ?assert(refused(proctor(Dir, ["ct", "--only", "slow", "--exclude", "slow"]), "both name slow")),
     ?assert(
         refused(
@@ -636,6 +640,42 @@ ct_tags(Config) ->
     ?assertEqual(1, passed(Twice)),
     ok = write(Dir, #{"rebar.config" => [config(), ~"{proctor, [{exclude, [\"bench\"]}]}.\n"]}),
     ?assert(refused(proctor(Dir, ["ct"]), "with atoms for tags")).
+
+eunit_tags(Config) ->
+    Dir = dir(Config),
+    {0, Default} = proctor(Dir, ["eunit"]),
+    {0, Bench} = proctor(Dir, ["eunit", "--only", "bench"]),
+    {0, Fast} = proctor(Dir, ["eunit", "--exclude", "slow"]),
+    {0, Untagged} = proctor(Dir, ["eunit", "--module", "cart,price_tests", "--exclude", "slow"]),
+    {1, Unmatched} = proctor(Dir, ["eunit", "--module", "cart,price_tests", "--only", "nothing"]),
+    {1, Malformed} = proctor(Dir, ["eunit", "--only", "nothing"]),
+    {0, Sharded} = proctor(Dir, ["eunit", "--only", "nothing", "--shard", "1/2"]),
+    {1, Recorded} = proctor(Dir, ["eunit", "--record", "--exclude", "slow"]),
+    {0, Paired} = proctor(Dir, ["eunit", "--only", "fast"]),
+    {0, Source} = proctor(Dir, ["eunit", "--exclude", "db"]),
+    {0, Listed} = proctor(Dir, ["eunit", "--plan", "--only", "nothing"]),
+    ?assertEqual([~"cart", ~"loose"], chosen(Paired)),
+    ?assertEqual([~"loose"], chosen(Source)),
+    ?assertEqual(nomatch, string:find(Listed, "left out by tag")),
+    ?assertNotEqual(nomatch, string:find(Default, "1 of 4 modules left out by tag: bench_tests")),
+    ?assertEqual([~"cart", ~"loose", ~"price_tests"], chosen(Default)),
+    ?assertNotEqual(nomatch, string:find(Default, "1 of 4 modules left out by tag")),
+    ?assertEqual(4, passed(Default)),
+    ?assertEqual([~"bench_tests", ~"loose"], chosen(Bench)),
+    ?assertEqual(2, passed(Bench)),
+    ?assertEqual([~"cart", ~"loose"], chosen(Fast)),
+    ?assertEqual(3, passed(Fast)),
+    ?assertEqual([~"cart"], chosen(Untagged)),
+    ?assertNotEqual(nomatch, string:find(Malformed, "has the tags in --only (nothing)")),
+    ?assertNotEqual(
+        nomatch, string:find(Sharded, "no module in this shard has the tags in --only")
+    ),
+    ?assertNotEqual(
+        nomatch, string:find(Unmatched, "No test case or module has the tags in --only (nothing)")
+    ),
+    ?assertNotEqual(
+        nomatch, string:find(Recorded, "does not take --record with --only or --exclude")
+    ).
 
 ct_retries(Config) ->
     Dir = dir(Config),
@@ -988,6 +1028,28 @@ project(ct_tags) ->
             ]
         ),
         "test/b_SUITE.erl" => tagged("b_SUITE", "bench", "[run]", "[]", [{run, ""}])
+    };
+project(eunit_tags) ->
+    (base())#{
+        "rebar.config" => [config(), ~"{proctor, [{exclude, [bench]}]}.\n"],
+        "src/cart.erl" =>
+            ~"-module(cart).\n-tags([db]).\n-export([total/1]).\ntotal(X) -> X * 2.\n",
+        "test/cart_tests.erl" => [
+            ~"-module(cart_tests).\n-tags([fast]).\n-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"total_test() -> ?assertEqual(4, cart:total(2)).\nnone_test() -> ok.\n"
+        ],
+        "test/bench_tests.erl" => [
+            ~"-module(bench_tests).\n-tags(bench).\n-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"run_test() -> ok.\n"
+        ],
+        "test/price_tests.erl" => [
+            ~"-module(price_tests).\n-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"-tags([slow, db]).\nonly_test() -> ok.\n"
+        ],
+        "test/loose.erl" => [
+            ~"-module(loose).\n-tags([1]).\n-include_lib(\"eunit/include/eunit.hrl\").\n",
+            ~"odd_test() -> ok.\n"
+        ]
     };
 project(eunit_seed) ->
     Names = ["a", "b", "c", "d"],
