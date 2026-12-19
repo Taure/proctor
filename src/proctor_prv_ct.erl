@@ -5,7 +5,7 @@
 
 -define(SELECTORS, [spec, dir, suite, group, testcase]).
 
--spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
+-spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
     Ct = providers:get_provider(ct, rebar_state:providers(State)),
     Provider = providers:create([
@@ -24,7 +24,7 @@ init(State) ->
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
--spec do(rebar_state:t()) -> {ok, rebar_state:t()} | {error, term()}.
+-spec do(proctor_run:state()) -> {ok, proctor_run:state()} | {error, term()}.
 do(State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     Root = rebar_dir:root_dir(State),
@@ -39,6 +39,8 @@ do(State) ->
         {ok, Run} ?= proctor_run:plan(ct, Units, Scope, State),
         ok ?= unhooked(Run, Options),
         run(proctor_run:announce(Run), Run, Built, Options, State)
+    else
+        {error, _} = Error -> Error
     end.
 
 -spec format_error(term()) -> iolist().
@@ -275,7 +277,7 @@ found(Scope, Dirs, State, Root) ->
 homes(State, Root) ->
     Apps = [
         {
-            proctor_files:relative(unicode:characters_to_list(rebar_app_info:dir(App)), Root),
+            proctor_files:relative(dir(App), Root),
             {configured, rebar_app_info:opts(App)},
             rebar_app_info:out_dir(App)
         }
@@ -303,7 +305,7 @@ resolved(Suite, Defaults) ->
 defaults(State, Root) ->
     Tests = [
         proctor_files:relative(
-            filename:join(unicode:characters_to_list(rebar_app_info:dir(App)), "test"), Root
+            filename:join(dir(App), "test"), Root
         )
      || App <- rebar_state:project_apps(State)
     ],
@@ -322,10 +324,13 @@ names(Name) when is_atom(Name) ->
 names([Char | _] = Name) when is_integer(Char) ->
     names([Name]);
 names(Names) ->
-    [filename:rootname(unicode:characters_to_list(name(Name)), ".erl") || Name <- Names].
+    [filename:rootname(proctor_files:text(name(Name)), ".erl") || Name <- Names].
 
 name(Name) when is_atom(Name) -> atom_to_list(Name);
 name(Name) -> Name.
+
+dir(App) ->
+    proctor_files:text(rebar_app_info:dir(App)).
 
 hooked(
     #{record := false, times := false, seed := undefined, only := [], exclude := []},

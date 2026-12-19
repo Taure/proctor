@@ -4,7 +4,16 @@
 -include_lib("kernel/include/file.hrl").
 
 -export([
-    suites/2, modules/4, sources/3, built/1, tested/2, relative/2, inside/2, single/1, paired/1
+    suites/2,
+    modules/4,
+    sources/3,
+    built/1,
+    tested/2,
+    relative/2,
+    inside/2,
+    single/1,
+    paired/1,
+    text/1
 ]).
 
 -export_type([unreadable/0]).
@@ -201,6 +210,14 @@ leaf(Path) ->
 folder(Path) ->
     decoded(filename:dirname(Path), Path).
 
+-doc false.
+-spec text(unicode:chardata()) -> string().
+text(Name) ->
+    case unicode:characters_to_list(Name) of
+        Text when is_list(Text) -> Text;
+        _ -> error({badarg, Name})
+    end.
+
 -spec decoded(file:filename_all(), file:filename_all()) -> string().
 decoded(Name, Path) ->
     case unicode:characters_to_list(Name) of
@@ -210,7 +227,11 @@ decoded(Name, Path) ->
 
 -spec parts(file:filename()) -> [file:filename()].
 parts(Path) ->
-    [Part || Part <- filename:split(Path), Part =/= "."].
+    [
+        Part
+     || Part <- [decoded(filename:flatten(Name), Path) || Name <- filename:split(Path)],
+        Part =/= "."
+    ].
 
 -spec join([file:filename()]) -> file:filename().
 join([]) -> ".";

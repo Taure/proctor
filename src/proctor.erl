@@ -11,7 +11,7 @@ in `m:proctor_plan` and `m:proctor_timings`, which do not depend on rebar3.
 -export([init/1]).
 
 -doc false.
--spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
+-spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
     {ok, Added} = proctor_prv_ct:init(State),
     {ok, Tested} = proctor_prv_eunit:init(Added),
