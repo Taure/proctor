@@ -93,8 +93,6 @@ inside(Path, Home) ->
         false -> error
     end.
 
-%% The Erlang source files of each module in the source and test directories,
-%% for the tags in them.
 -spec sources(file:filename(), [{file:filename(), boolean()}], [file:filename()]) ->
     {ok, #{string() => [file:filename_all()]}} | {error, unreadable()}.
 sources(Root, Sources, Tests) ->
@@ -105,12 +103,8 @@ sources(Root, Sources, Tests) ->
              || {Dir, Recursive} <- Sources, File <- files(filename:join(Root, Dir), Recursive)
             ] ++
                 [File || Dir <- Tests, File <- files(filename:join(Root, Dir), true)],
-        Pairs = [{module(File), File} || File <- Files, filename:extension(File) =:= ".erl"],
-        {ok,
-            #{
-                Module => [File || {Found, File} <- Pairs, Found =:= Module]
-             || Module <- lists:usort([Module || {Module, _} <- Pairs])
-            }}
+        Erl = [File || File <- Files, filename:extension(File) =:= ".erl"],
+        {ok, maps:groups_from_list(fun module/1, Erl)}
     catch
         throw:{unreadable, _, _} = Reason -> {error, Reason}
     end.

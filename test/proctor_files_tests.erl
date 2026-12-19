@@ -171,6 +171,24 @@ project(Name) ->
         "test/sub/nested_tests.erl"
     ]).
 
+sources_test() ->
+    Root = tree("sources", [
+        "src/cart.erl",
+        "src/sub/deep.erl",
+        "src/cart.app.src",
+        "test/cart_tests.erl",
+        "test/sub/price_tests.erl",
+        "test/cart_tests.hrl"
+    ]),
+    ?assertEqual(
+        {ok, #{
+            "cart" => [filename:join(Root, "src/cart.erl")],
+            "cart_tests" => [filename:join(Root, "test/cart_tests.erl")],
+            "price_tests" => [filename:join(Root, "test/sub/price_tests.erl")]
+        }},
+        proctor_files:sources(Root, [{"src", false}], ["test"])
+    ).
+
 tree(Name, Paths) ->
     Root = filename:absname(filename:join(["_build", "test", "proctor_tests", Name])),
     _ = file:del_dir_r(Root),

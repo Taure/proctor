@@ -651,6 +651,13 @@ eunit_tags(Config) ->
     {1, Malformed} = proctor(Dir, ["eunit", "--only", "nothing"]),
     {0, Sharded} = proctor(Dir, ["eunit", "--only", "nothing", "--shard", "1/2"]),
     {1, Recorded} = proctor(Dir, ["eunit", "--record", "--exclude", "slow"]),
+    {0, Paired} = proctor(Dir, ["eunit", "--only", "fast"]),
+    {0, Source} = proctor(Dir, ["eunit", "--exclude", "db"]),
+    {0, Listed} = proctor(Dir, ["eunit", "--plan", "--only", "nothing"]),
+    ?assertEqual([~"cart", ~"loose"], chosen(Paired)),
+    ?assertEqual([~"loose"], chosen(Source)),
+    ?assertEqual(nomatch, string:find(Listed, "left out by tag")),
+    ?assertNotEqual(nomatch, string:find(Default, "1 of 4 modules left out by tag: bench_tests")),
     ?assertEqual([~"cart", ~"loose", ~"price_tests"], chosen(Default)),
     ?assertNotEqual(nomatch, string:find(Default, "1 of 4 modules left out by tag")),
     ?assertEqual(4, passed(Default)),
@@ -1025,6 +1032,8 @@ project(ct_tags) ->
 project(eunit_tags) ->
     (base())#{
         "rebar.config" => [config(), ~"{proctor, [{exclude, [bench]}]}.\n"],
+        "src/cart.erl" =>
+            ~"-module(cart).\n-tags([db]).\n-export([total/1]).\ntotal(X) -> X * 2.\n",
         "test/cart_tests.erl" => [
             ~"-module(cart_tests).\n-tags([fast]).\n-include_lib(\"eunit/include/eunit.hrl\").\n",
             ~"total_test() -> ?assertEqual(4, cart:total(2)).\nnone_test() -> ok.\n"

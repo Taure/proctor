@@ -191,13 +191,18 @@ recordable(Args) ->
 %% keeps its place and its timing.
 tagged(#{only := [], exclude := []} = Run, _State) ->
     {ok, Run};
+tagged(#{listing := true} = Run, _State) ->
+    {ok, Run};
 tagged(#{chosen := Chosen, only := Only, exclude := Exclude, count := Count} = Run, State) ->
     {Sources, Tests} = places(State),
     case proctor_files:sources(rebar_dir:root_dir(State), Sources, Tests) of
         {ok, Located} ->
             Read = [{Unit, tags(Unit, Located)} || Unit <- Chosen],
             Kept = [Unit || {Unit, Tags} <- Read, proctor_tags:runs(Tags, Only, Exclude)],
-            Matched = [Unit || {Unit, Tags} <- Read, Tags =/= malformed, lists:member(Unit, Kept)],
+            Matched = [
+                Unit
+             || {Unit, Tags} <- Read, Tags =/= malformed, proctor_tags:runs(Tags, Only, Exclude)
+            ],
             rebar_api:info("proctor: ~b of ~b modules left out by tag~ts", [
                 length(Chosen) - length(Kept), length(Chosen), named(Chosen -- Kept)
             ]),
@@ -218,14 +223,10 @@ named([]) -> "";
 named(Units) -> [": ", lists:join(", ", Units)].
 
 tags(Unit, Located) ->
-    Found = [
+    proctor_tags:joined([
         proctor_tags:read(File)
      || Module <- [Unit | proctor_files:paired(Unit)], File <- maps:get(Module, Located, [])
-    ],
-    case lists:member(malformed, Found) of
-        true -> malformed;
-        false -> lists:usort(lists:append(Found))
-    end.
+    ]).
 
 pattern(State) ->
     rebar_state:get(State, eunit_test_regex, ?PATTERN).

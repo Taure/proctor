@@ -16,7 +16,7 @@ attribute is not an atom or a list of atoms, or stands between `-if`,
 tags asked for.
 """.
 
--export([read/1, runs/3]).
+-export([read/1, runs/3, joined/1]).
 
 -export_type([tags/0]).
 
@@ -26,8 +26,20 @@ tags asked for.
 -spec read(file:filename_all()) -> tags().
 read(File) ->
     case file:read_file(File) of
-        {ok, Content} -> found(forms(text(Content), 1, 0, []));
+        {ok, Content} -> found(forms(text(Content) ++ "\n", 1, 0, []));
         {error, _} -> []
+    end.
+
+-doc "The tags of modules that run as one: `malformed` when one of them is.".
+-spec joined([tags()]) -> tags().
+joined([]) ->
+    [];
+joined([malformed | _]) ->
+    malformed;
+joined([Tags | Rest]) ->
+    case joined(Rest) of
+        malformed -> malformed;
+        Others -> lists:usort(Tags ++ Others)
     end.
 
 -doc """

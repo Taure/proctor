@@ -28,7 +28,20 @@ read_test() ->
         ["b"],
         read("after", ~"-module('after').\n-ifndef(CI).\n-define(X, 1).\n-endif.\n-tags(b).\n")
     ),
+    ?assertEqual(["slow"], read("noeol", ~"-module(noeol).\n-tags([slow]).")),
+    ?assertEqual(
+        malformed,
+        read("nested", ~"-module(nested).\n-ifdef(A).\n-ifdef(B).\n-endif.\n-tags([x]).\n-endif.\n")
+    ),
+    ?assertEqual(["x"], read("closed", ~"-module(closed).\n-if(true).\n-endif.\n-tags([x]).\n")),
+    ?assertEqual(["b"], read("latin1", <<"-module(latin1).\n%% caf", 16#E9, "\n-tags([b]).\n">>)),
     ?assertEqual([], proctor_tags:read(file("missing"))).
+
+joined_test() ->
+    ?assertEqual([], proctor_tags:joined([])),
+    ?assertEqual(["a", "b"], proctor_tags:joined([["b"], ["a", "b"]])),
+    ?assertEqual(malformed, proctor_tags:joined([["a"], malformed])),
+    ?assertEqual(malformed, proctor_tags:joined([malformed, ["a"]])).
 
 runs_test() ->
     ?assert(proctor_tags:runs([], [], [])),
