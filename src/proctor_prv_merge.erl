@@ -3,7 +3,7 @@
 
 -export([init/1, do/1, format_error/1]).
 
--spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
+-spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
     Provider = providers:create([
         {name, merge},
@@ -20,7 +20,7 @@ init(State) ->
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
--spec do(rebar_state:t()) -> {ok, rebar_state:t()} | {error, term()}.
+-spec do(proctor_run:state()) -> {ok, proctor_run:state()} | {error, term()}.
 do(State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Files = proplists:get_all_values(task, Args) ++ Rest,
@@ -34,6 +34,8 @@ do(State) ->
             length(Files), File, changed(Base, Merged)
         ]),
         {ok, State}
+    else
+        {error, _} = Error -> Error
     end.
 
 -spec format_error(term()) -> iolist().

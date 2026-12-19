@@ -53,6 +53,8 @@ save(File, Draft, Timings) ->
         {ok, Device} ?= file:open(Draft, [write, exclusive, raw, binary]),
         ok ?= discarded(stored(Device, Lines), Draft),
         discarded(file:rename(Draft, File), Draft)
+    else
+        {error, _} = Error -> Error
     end.
 
 -doc "Adds one measurement to the end of a timings file.".
@@ -119,6 +121,8 @@ detail(File) ->
                 Key => {Millis, maps:get(Key, Inside, 0), maps:get(Key, Tests, 0)}
              || Key := Millis <- Wall
             }}
+    else
+        {error, _} = Error -> Error
     end.
 
 -doc """

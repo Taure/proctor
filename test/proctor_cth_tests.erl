@@ -9,7 +9,9 @@ measured_test() ->
     {ok, State} = proctor_cth:init(id, File),
     {config, Started} = proctor_cth:pre_init_per_suite(a_SUITE, config, State),
     ok = timer:sleep(20),
-    {Config, Started} = proctor_cth:pre_init_per_testcase(a_SUITE, run, [{kept, 1}], Started),
+    {[_ | _] = Config, Started} = proctor_cth:pre_init_per_testcase(
+        a_SUITE, run, [{kept, 1}], Started
+    ),
     ok = timer:sleep(20),
     {passed, Started} = proctor_cth:post_end_per_testcase(a_SUITE, run, Config, passed, Started),
     {failed, Started} = proctor_cth:post_end_per_testcase(a_SUITE, run, [], failed, Started),

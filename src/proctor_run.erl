@@ -6,12 +6,13 @@
 -export([covered/2, merged/3]).
 -export([format_error/1]).
 
--export_type([run/0, scope/0]).
+-export_type([run/0, scope/0, state/0]).
 
 -define(TIMINGS, "proctor.timings").
 -define(SLOWEST, 10).
 
 -type scope() :: all | named.
+-type state() :: tuple().
 
 -type run() :: #{
     kind := proctor_timings:kind(),
@@ -66,7 +67,7 @@ tag_options() ->
             "exclude list in rebar.config."}
     ].
 
--spec timings(rebar_state:t()) ->
+-spec timings(state()) ->
     {ok, file:filename(), proctor_timings:timings()} | {error, {module(), term()}}.
 timings(State) ->
     maybe
@@ -75,7 +76,7 @@ timings(State) ->
         {ok, File, Timings}
     end.
 
--spec plan(proctor_timings:kind(), [proctor_plan:unit()], scope(), rebar_state:t()) ->
+-spec plan(proctor_timings:kind(), [proctor_plan:unit()], scope(), state()) ->
     {ok, run()} | {error, {module(), term()}}.
 plan(Kind, Units, Scope, State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
@@ -113,6 +114,8 @@ plan(Kind, Units, Scope, State) ->
             exclude => Exclude,
             retries => Retries
         }}
+    else
+        {error, _} = Error -> Error
     end.
 
 -spec announce(run()) -> run | skip.
@@ -141,12 +144,12 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
     rebar_api:info("proctor: running ~ts", [lists:join(", ", Chosen)]),
     run.
 
--spec measured(proctor_timings:kind(), rebar_state:t()) -> file:filename().
+-spec measured(proctor_timings:kind(), state()) -> file:filename().
 measured(Kind, State) ->
     measured(Kind, ".measured", State).
 
 -doc "A cleared file under `_build/test/proctor` for the measurements of a run.".
--spec measured(proctor_timings:kind(), string(), rebar_state:t()) -> file:filename().
+-spec measured(proctor_timings:kind(), string(), state()) -> file:filename().
 measured(Kind, Suffix, State) ->
     File = filename:join(dir(State), atom_to_list(Kind) ++ Suffix),
     ok = filelib:ensure_dir(File),
@@ -154,7 +157,7 @@ measured(Kind, Suffix, State) ->
     File.
 
 -doc "Names the flaky tests of a run and writes them to `_build/test/proctor`.".
--spec flaky(run(), [string()], rebar_state:t()) -> ok.
+-spec flaky(run(), [string()], state()) -> ok.
 flaky(#{kind := Kind}, Flaky, State) ->
     case proctor_retry:written(Kind, Flaky, dir(State)) of
         ok ->
@@ -202,7 +205,7 @@ retried(Run, _Results) ->
 Before a retry, keeps a copy of the coverage data of the runs so far: rebar3
 writes the data of the retry alone over it. `none` without coverage.
 """.
--spec covered(proctor_timings:kind(), rebar_state:t()) -> none | file:filename().
+-spec covered(proctor_timings:kind(), state()) -> none | file:filename().
 covered(Kind, State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     Data = coverdata(Kind, State),
@@ -219,7 +222,7 @@ covered(Kind, State) ->
     end.
 
 -doc "After a retry, joins the coverage data kept by `covered/2` with that of the retry.".
--spec merged(none | file:filename(), proctor_timings:kind(), rebar_state:t()) -> ok.
+-spec merged(none | file:filename(), proctor_timings:kind(), state()) -> ok.
 merged(none, _Kind, _State) ->
     ok;
 merged(Aside, Kind, State) ->
@@ -228,7 +231,8 @@ merged(Aside, Kind, State) ->
     ok = cover:import(Aside),
     _ = [ok = cover:import(Data) || filelib:is_regular(Data)],
     ok = cover:export(Data),
-    file:delete(Aside).
+    _ = file:delete(Aside),
+    ok.
 
 coverdata(Kind, State) ->
     filename:join([rebar_dir:base_dir(State), "cover", atom_to_list(Kind) ++ ".coverdata"]).
@@ -274,7 +278,7 @@ complete(#{kind := Kind, units := Units}, {ok, Found}) ->
 complete(_Run, {error, Reason}) ->
     {error, {?MODULE, Reason}}.
 
--spec record(run(), file:filename(), rebar_state:t()) -> ok | {error, {module(), term()}}.
+-spec record(run(), file:filename(), state()) -> ok | {error, {module(), term()}}.
 record(#{record := false}, _Measured, _State) ->
     ok;
 record(#{kind := Kind, chosen := Chosen, file := File} = Run, Measured, State) ->
@@ -353,7 +357,7 @@ format_error({expect, Expected, Digest}) ->
         "timings or shard count than the job that made the plan.",
         [Digest, Expected]
     );
-format_error({unplanned, Kind, Missed}) ->
+format_error({unplanned, Kind, Missed}) when is_list(Missed) ->
     io_lib:format(
         "These ~ts were built but are in no shard, so their tests did not run: ~ts. "
         "Please report this at https://github.com/Taure/proctor/issues",
@@ -503,7 +507,7 @@ row({Wall, Unit, Inside, Tests}) ->
     cells([brief(Wall), brief(Inside), brief(outside(Wall, Inside)), integer_to_list(Tests)], Unit).
 
 cells(Cells, Unit) ->
-    [[string:pad(unicode:characters_to_list(Cell), 9, leading), "  "] || Cell <- Cells] ++ [Unit].
+    [[string:pad(Cell, 9, leading), "  "] || Cell <- Cells] ++ [Unit].
 
 rest(More, Kind) when More > 0 ->
     rebar_api:console("~ts", [io_lib:format("and ~b more ~ts", [More, noun(Kind)])]);

@@ -6,7 +6,7 @@
 -define(SELECTORS, [app, application, dir, file, suite, test, generator]).
 -define(PATTERN, "^(?!\\._).*\\.erl$").
 
--spec init(rebar_state:t()) -> {ok, rebar_state:t()}.
+-spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
     EUnit = providers:get_provider(eunit, rebar_state:providers(State)),
     Provider = providers:create([
@@ -25,7 +25,7 @@ init(State) ->
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
--spec do(rebar_state:t()) -> {ok, rebar_state:t()} | {error, term()}.
+-spec do(proctor_run:state()) -> {ok, proctor_run:state()} | {error, term()}.
 do(State) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     maybe
@@ -36,6 +36,8 @@ do(State) ->
         {ok, Planned} ?= proctor_run:plan(eunit, Units, Scope, State),
         {ok, Run} ?= tagged(Planned, State),
         run(proctor_run:announce(Run), Run, State)
+    else
+        {error, _} = Error -> Error
     end.
 
 -spec format_error(term()) -> iolist().
@@ -172,7 +174,7 @@ places(State) ->
     Apps = rebar_state:project_apps(State),
     Sources = [
         {
-            proctor_files:relative(filename:join(dir(App), unicode:characters_to_list(Dir)), Root),
+            proctor_files:relative(filename:join(dir(App), proctor_files:text(Dir)), Root),
             rebar_dir:recursive(rebar_app_info:opts(App), Dir)
         }
      || App <- Apps, Dir <- rebar_dir:src_dirs(rebar_app_info:opts(App), ["src"])
@@ -232,7 +234,7 @@ pattern(State) ->
     rebar_state:get(State, eunit_test_regex, ?PATTERN).
 
 dir(App) ->
-    unicode:characters_to_list(rebar_app_info:dir(App)).
+    proctor_files:text(rebar_app_info:dir(App)).
 
 reported(false, _Listener, _Args, Options) ->
     Options;

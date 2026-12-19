@@ -133,7 +133,7 @@ pre_init_per_suite(Suite, Config, #{started := Started} = State) ->
     {Config, State#{started := Started#{Suite => {erlang:monotonic_time(millisecond), Meter}}}}.
 
 -doc false.
--spec pre_init_per_testcase(module(), atom(), Config, state()) -> {Config, state()}.
+-spec pre_init_per_testcase(module(), atom(), term(), state()) -> {term(), state()}.
 pre_init_per_testcase(_Suite, _Case, Config, State) when is_list(Config) ->
     {[{proctor_started, erlang:monotonic_time(microsecond)} | Config], State};
 pre_init_per_testcase(_Suite, _Case, Config, State) ->
