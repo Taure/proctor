@@ -121,12 +121,22 @@ detail(File) ->
             }}
     end.
 
--doc "Removes a measurement file and the files `append/6` and `counted/5` keep beside it.".
+-doc """
+Removes a measurement file and the files `append/6` and `counted/5` keep
+beside it, and the tests `m:proctor_listener` writes to `File.failed` and
+`File.passed`.
+""".
 -spec clear(file:filename_all()) -> ok.
 clear(File) ->
     _ = [
         file:delete(Name)
-     || Name <- [File | [beside(File, Suffix) || Suffix <- [".tests", ".count", ".kept", ".left"]]]
+     || Name <- [
+            File
+            | [
+                beside(File, Suffix)
+             || Suffix <- [".tests", ".count", ".kept", ".left", ".failed", ".passed"]
+            ]
+        ]
     ],
     ok.
 

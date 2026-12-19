@@ -47,26 +47,93 @@ format_error(record) ->
 format_error(eunit_tests) ->
     "proctor cannot split the eunit_tests set in rebar.config. Use rebar3 eunit.".
 
-run(skip, _Run, State) ->
+run(skip, Run, State) ->
+    ok = proctor_run:flaky(Run, [], State),
     {ok, State};
-run(run, #{chosen := Chosen, record := Record, times := Times} = Run, State) ->
+run(run, #{chosen := Chosen, record := Record, times := Times, retries := Retries} = Run, State) ->
     {Args, Rest} = rebar_state:command_parsed_args(State),
     Modules = {module, lists:append(lists:join(",", Chosen))},
     Measured = proctor_run:measured(eunit, State),
-    Options = reported(Record orelse Times, Measured, Args, rebar_state:get(State, eunit_opts, [])),
+    Options = reported(
+        Record orelse Times orelse Retries > 0,
+        [{file, Measured}, {notes, Retries > 0}],
+        Args,
+        rebar_state:get(State, eunit_opts, [])
+    ),
     Narrowed = rebar_state:command_parsed_args(
         rebar_state:set(State, eunit_opts, Options),
         {lists:keystore(module, 1, Args, Modules), Rest}
     ),
-    Result = rebar_prv_eunit:do(Narrowed),
+    First = rebar_prv_eunit:do(Narrowed),
     ok = proctor_run:times(Run, Measured),
-    ok = proctor_run:replay(Run, Result),
+    ok = proctor_run:replay(Run, First),
+    {Result, Flaky} = retried(First, Run, Measured, State),
+    ok = proctor_run:flaky(Run, Flaky, State),
+    Recorded = proctor_run:retried(Run, {First, Result}),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= complete(Run, State),
-        ok ?= proctor_run:record(Run, Measured, State),
+        ok ?= proctor_run:record(Recorded, Measured, State),
         Passed
     end.
+
+retried({error, _} = Failed, #{retries := Retries}, Measured, State) when Retries > 0 ->
+    Failures = proctor_retry:notes(failed(Measured)),
+    case proctor_retry:rerun(Failures) of
+        {ok, Modules} ->
+            again(Failures, Failures, Modules, Retries, [], State);
+        none ->
+            rebar_api:warn("proctor: EUnit named no failed test to run again", []),
+            {Failed, []}
+    end;
+retried(Result, _Run, _Measured, _State) ->
+    {Result, []}.
+
+%% A failed test passes only when the listener saw it pass on a retry: a
+%% rerun that passes without running it proves nothing. A test that passed
+%% before and fails on a retry fails the run.
+again(First, Failing, Modules, Left, Seen, State) ->
+    {Args, Rest} = rebar_state:command_parsed_args(State),
+    Measured = proctor_run:measured(eunit, ".retried", State),
+    Options = reported(
+        true, [{file, Measured}, {notes, true}], Args, rebar_state:get(State, eunit_opts, [])
+    ),
+    rebar_api:info("proctor: running ~ts again: ~ts", [
+        proctor_run:plural(length(Failing), "failed test"), lists:join(", ", names(Failing))
+    ]),
+    Again = rebar_state:command_parsed_args(
+        rebar_state:set(State, eunit_opts, Options),
+        {lists:keystore(module, 1, Args, {module, lists:append(lists:join(",", Modules))}), Rest}
+    ),
+    Aside = proctor_run:covered(eunit, State),
+    Result = rebar_prv_eunit:do(Again),
+    ok = proctor_run:merged(Aside, eunit, State),
+    Passed = proctor_retry:notes(passed(Measured)),
+    Failures = proctor_retry:notes(failed(Measured)),
+    Unseen = proctor_retry:unseen(Failing, Passed, Failures),
+    Now = ((Failing -- Unseen) -- Failures) ++ Seen,
+    Flaky = names(proctor_retry:flaky(First, Now)),
+    case {Unseen, Failures -- Failing, Result, proctor_retry:rerun(Failures)} of
+        {[_ | _], _, _, _} ->
+            {{error, {proctor_retry, {not_rerun, names(Unseen)}}}, Flaky};
+        {[], [_ | _] = New, _, _} ->
+            {{error, {proctor_retry, {failed_on_retry, names(New)}}}, Flaky};
+        {[], [], {ok, _}, _} ->
+            {Result, Flaky};
+        {[], [], {error, _}, {ok, Next}} when Left > 1 ->
+            again(First, Failures, Next, Left - 1, Now, State);
+        {[], [], {error, _}, _} ->
+            {Result, Flaky}
+    end.
+
+passed(Measured) ->
+    Measured ++ ".passed".
+
+failed(Measured) ->
+    Measured ++ ".failed".
+
+names(Failures) ->
+    [Module ++ ":" ++ Test || {Module, Test} <- Failures].
 
 complete(#{scope := named}, _State) ->
     ok;
@@ -159,10 +226,10 @@ pattern(State) ->
 dir(App) ->
     unicode:characters_to_list(rebar_app_info:dir(App)).
 
-reported(false, _Measured, _Args, Options) ->
+reported(false, _Listener, _Args, Options) ->
     Options;
-reported(true, Measured, Args, Options) ->
-    Report = {report, {proctor_listener, Measured}},
+reported(true, Listener, Args, Options) ->
+    Report = {report, {proctor_listener, Listener}},
     Plain =
         lists:keymember(report, 1, Options) orelse lists:member(verbose, Options) orelse
             proplists:get_value(verbose, Args, false),
