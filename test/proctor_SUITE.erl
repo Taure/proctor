@@ -41,6 +41,8 @@
     ct_retries_unrun/1,
     eunit_retries_cover/1,
     ct_retries_unnamed/1,
+    ct_quarantine/1,
+    eunit_quarantine/1,
     eunit_cover/1,
     eunit_parity/1,
     eunit_paired/1,
@@ -95,6 +97,8 @@ groups() ->
         ct_retries_unrun,
         eunit_retries_cover,
         ct_retries_unnamed,
+        ct_quarantine,
+        eunit_quarantine,
         eunit_cover,
         eunit_parity,
         eunit_paired,
@@ -729,6 +733,64 @@ eunit_retries_failed(Config) ->
         nomatch, string:find(Output, "They are flaky:\n  cart:cart_tests:flaky_test/0")
     ).
 
+%% A failed test the quarantine holds is named and does not fail the run,
+%% after a retry or without one. Any other failure still does.
+ct_quarantine(Config) ->
+    Dir = dir(Config),
+    Report = filename:join(Dir, "_build/test/proctor/ct.quarantined"),
+    ok = quarantine(Dir, ["flaky_SUITE:run"]),
+    {0, Output} = proctor(Dir, ["ct", "--retries", "1", "--record"]),
+    ?assertNotEqual(
+        nomatch,
+        string:find(
+            Output, "1 test failed and is quarantined, so the run passes:\n  flaky_SUITE:run"
+        )
+    ),
+    ?assertNotEqual(
+        nomatch, string:find(Output, "They are flaky:\n  flaky_SUITE:outer/inner:deep")
+    ),
+    ?assertNotEqual(nomatch, string:find(Output, "no timings recorded")),
+    ?assertEqual(~"flaky_SUITE:run\n", content(Report)),
+    ?assertNot(filelib:is_file(filename:join(Dir, "proctor.timings"))),
+    ok = quarantine(Dir, ["flaky_SUITE:outer"]),
+    {1, Outer} = proctor(Dir, ["ct"]),
+    ?assertEqual(nomatch, string:find(Outer, "so the run passes")),
+    ?assertNot(filelib:is_file(Report)),
+    ok = quarantine(Dir, ["flaky_SUITE"]),
+    {0, Whole} = proctor(Dir, ["ct"]),
+    ?assertNotEqual(nomatch, string:find(Whole, "quarantined, run but not failing the run")),
+    ?assertEqual(~"flaky_SUITE:run\n", content(Report)),
+    ok = quarantine(Dir, [run]),
+    ?assert(refused(proctor(Dir, ["ct"]), "strings for quarantined tests")).
+
+eunit_quarantine(Config) ->
+    Dir = dir(Config),
+    Report = filename:join(Dir, "_build/test/proctor/eunit.quarantined"),
+    ok = quarantine(Dir, ["cart_tests:broken_test/0"]),
+    {0, Output} = proctor(Dir, ["eunit", "--retries", "1"]),
+    ?assertNotEqual(
+        nomatch,
+        string:find(
+            Output,
+            "1 test failed and is quarantined, so the run passes:\n  cart:cart_tests:broken_test/0"
+        )
+    ),
+    ?assertNotEqual(nomatch, string:find(Output, "They are flaky")),
+    ?assertEqual(~"cart:cart_tests:broken_test/0\n", content(Report)),
+    {0, Plain} = proctor(Dir, ["eunit"]),
+    ?assertNotEqual(nomatch, string:find(Plain, "so the run passes")),
+    ok = quarantine(Dir, ["cart:cart_tests:total_test/0"]),
+    {1, Other} = proctor(Dir, ["eunit"]),
+    ?assertEqual(nomatch, string:find(Other, "so the run passes")),
+    ?assertNot(filelib:is_file(Report)),
+    ok = quarantine(Dir, ["cart"]),
+    {0, _} = proctor(Dir, ["eunit"]).
+
+quarantine(Dir, Entries) ->
+    write(Dir, #{
+        "rebar.config" => [config(), io_lib:format("{proctor, [{quarantine, ~0p}]}.~n", [Entries])]
+    }).
+
 %% A test that passed the first time and fails on a retry fails the run.
 eunit_retries_late(Config) ->
     Dir = dir(Config),
@@ -1061,11 +1123,11 @@ project(eunit_seed) ->
          || Name <- Names
         },
     maps:merge(base(), maps:merge(Sources, Tests));
-project(Case) when Case =:= ct_retries; Case =:= ct_retries_failed ->
+project(Case) when Case =:= ct_retries; Case =:= ct_retries_failed; Case =:= ct_quarantine ->
     Run =
         case Case of
             ct_retries -> once("run");
-            ct_retries_failed -> "ok = broken"
+            _ -> "ok = broken"
         end,
     (base())#{
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
@@ -1149,11 +1211,13 @@ project(ct_retries_unnamed) ->
             ~"suite() -> [{require, missing_key}].\nall() -> [run].\nrun(_Config) -> ok.\n"
         ]
     };
-project(Case) when Case =:= eunit_retries; Case =:= eunit_retries_failed ->
+project(Case) when
+    Case =:= eunit_retries; Case =:= eunit_retries_failed; Case =:= eunit_quarantine
+->
     Broken =
         case Case of
             eunit_retries -> [];
-            eunit_retries_failed -> ["broken_test() -> ?assertEqual(1, 2)."]
+            _ -> ["broken_test() -> ?assertEqual(1, 2)."]
         end,
     (base())#{
         "src/stock.erl" => [

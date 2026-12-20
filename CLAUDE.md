@@ -23,6 +23,9 @@ runs into shards of about equal run time, one shard for each CI job.
 - `proctor_retry`: `--retries`. Reads the failed tests (the Common Test
   `retry.spec` rebar3 writes, the `.failed` file `proctor_listener` writes)
   and names the flaky ones. The providers run the failed tests again.
+- `proctor_quarantine`: pure. The quarantine list in rebar.config and which
+  failed tests it holds. The providers decide a run passes only when it holds
+  every remaining failure.
 - `include/wait.hrl`: `?wait_until` and `?wait_match` for tests. Macros
   only, no module: a project that includes it needs proctor as a test
   dependency but calls none of its code.
@@ -75,6 +78,12 @@ runs into shards of about equal run time, one shard for each CI job.
   retry.
 - A retry never hides a test: every test that failed and then passed is
   named as flaky, in the output and in `_build/test/proctor/<kind>.flaky`.
+- The quarantine never hides a test either: a run passes for it only when it
+  holds every failure left after retries, and each held test is named, in the
+  output and in `_build/test/proctor/<kind>.quarantined`. A run that passed
+  only for the quarantine writes no timings. When proctor cannot name every
+  failure (the retry spec count check, an EUnit failure with no module), the
+  quarantine holds none.
 - Provider `deps` stay `[{default, lock}]`, the same as rebar3's own test
   providers, so that test-profile dependencies are built.
 
@@ -93,8 +102,8 @@ runs into shards of about equal run time, one shard for each CI job.
 
 ## Roadmap
 
-Sharding, random order, tags and retries with flaky marking are in. Planned:
-a quarantine list, and coverage-based test selection.
+Sharding, random order, tags, retries with flaky marking and a quarantine list
+are in. Planned: coverage-based test selection.
 
 ## Releases
 
