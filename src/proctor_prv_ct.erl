@@ -89,9 +89,11 @@ run(run, #{chosen := Chosen} = Run, Built, Options, State) ->
     First = rebar_prv_common_test:do(Narrowed),
     ok = proctor_run:times(Run, Measured),
     ok = proctor_run:replay(Run, First),
-    {Result, Flaky} = retried(First, Run, Spec, Options, State),
+    {Retried, Flaky} = retried(First, Run, Spec, Options, State),
+    {Result, Held} = held(Retried, Run, Spec, State),
     ok = proctor_run:flaky(Run, Flaky, State),
-    Recorded = proctor_run:retried(Run, {First, Result}),
+    Kept = proctor_run:quarantined(Run, Held, State),
+    Recorded = proctor_run:retried(Kept, {First, Result}),
     maybe
         {ok, _} = Passed ?= Result,
         ok ?= proctor_run:counted(Run, Measured),
@@ -134,6 +136,28 @@ retried(Failed, #{retries := Retries} = Run, Spec, Options, State) when Retries 
     end;
 retried(Result, _Run, _Spec, _Options, _State) ->
     {Result, []}.
+
+%% The quarantine holds a failed run only when Common Test named every test
+%% case it counted failed or skipped, and the list holds each of them.
+held(Result, #{quarantine := []}, _Spec, _State) ->
+    {Result, []};
+held(Result, #{quarantine := Quarantine}, Spec, State) ->
+    case named(Result, Spec) of
+        {ok, Names} ->
+            case proctor_quarantine:held(ct, Quarantine, Names) of
+                {ok, Held} -> {{ok, State}, Held};
+                none -> {Result, []}
+            end;
+        none ->
+            {Result, []};
+        {unnamed, Counts} ->
+            rebar_api:warn(
+                "proctor: Common Test counted ~b failed or skipped test cases and named ~b, "
+                "so the quarantine holds none",
+                Counts
+            ),
+            {Result, []}
+    end.
 
 named({error, {rebar_prv_common_test, {failures_running_tests, {Failed, Skipped}}}}, Spec) ->
     Names =

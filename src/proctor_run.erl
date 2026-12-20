@@ -3,6 +3,7 @@
 
 -export([options/1, tag_options/0, timings/1, plan/4, announce/1, measured/2, times/2, replay/2]).
 -export([complete/2, record/3, counted/2, picked/1, measured/3, flaky/3, retried/2, plural/2]).
+-export([quarantined/3]).
 -export([covered/2, merged/3]).
 -export([format_error/1]).
 
@@ -33,7 +34,8 @@
     seed := undefined | proctor_order:seed(),
     only := [string()],
     exclude := [string()],
-    retries := 0..10
+    retries := 0..10,
+    quarantine := [string()]
 }.
 
 -spec options(string()) -> [tuple()].
@@ -87,6 +89,7 @@ plan(Kind, Units, Scope, State) ->
         ok ?= delimited(Units),
         {ok, File, Timings} ?= timings(State),
         {ok, Only, Exclude} ?= tagged(Args, rebar_state:get(State, proctor, [])),
+        {ok, Quarantine} ?= quarantine(rebar_state:get(State, proctor, [])),
         Known = maps:with(Units, proctor_timings:known(Kind, Timings)),
         Weights = proctor_plan:weights(Units, Known),
         Plan = proctor_plan:split(Weights, Count),
@@ -112,7 +115,8 @@ plan(Kind, Units, Scope, State) ->
             seed => Seed,
             only => Only,
             exclude => Exclude,
-            retries => Retries
+            retries => Retries,
+            quarantine => Quarantine
         }}
     else
         {error, _} = Error -> Error
@@ -141,6 +145,7 @@ announce(#{index := Index, count := Count, units := Units, chosen := Chosen} = R
     ]),
     ok = seeded(Run),
     ok = filtered(Run),
+    ok = held(Run),
     rebar_api:info("proctor: running ~ts", [lists:join(", ", Chosen)]),
     run.
 
@@ -159,7 +164,7 @@ measured(Kind, Suffix, State) ->
 -doc "Names the flaky tests of a run and writes them to `_build/test/proctor`.".
 -spec flaky(run(), [string()], state()) -> ok.
 flaky(#{kind := Kind}, Flaky, State) ->
-    case proctor_retry:written(Kind, Flaky, dir(State)) of
+    case proctor_retry:written(report(Kind, ".flaky", State), Flaky) of
         ok ->
             ok;
         {error, Reason} ->
@@ -185,6 +190,53 @@ flaky(#{kind := Kind}, Flaky, State) ->
             ],
             ok
     end.
+
+-doc """
+Names the failed tests of a run that the quarantine held, writes them to
+`_build/test/proctor`, and keeps a run that passed only for them from
+recording timings.
+""".
+-spec quarantined(run(), [string()], state()) -> run().
+quarantined(#{kind := Kind} = Run, Held, State) ->
+    case proctor_retry:written(report(Kind, ".quarantined", State), Held) of
+        ok ->
+            ok;
+        {error, Reason} ->
+            rebar_api:warn("proctor: cannot write the quarantined tests to ~ts: ~0tp", [
+                dir(State), Reason
+            ])
+    end,
+    case Held of
+        [] ->
+            Run;
+        [_ | _] ->
+            rebar_api:warn(
+                "proctor: ~ts failed and ~ts quarantined, so the run passes:~ts",
+                [
+                    plural(length(Held), "test"),
+                    case Held of
+                        [_] -> "is";
+                        _ -> "are"
+                    end,
+                    [["\n  ", Name] || Name <- Held]
+                ]
+            ),
+            _ = [
+                rebar_api:console(
+                    "::warning title=Quarantined test::~ts failed and is quarantined", [
+                        proctor_retry:escaped(Name)
+                    ]
+                )
+             || os:getenv("GITHUB_ACTIONS") =:= "true", Name <- Held
+            ],
+            unrecorded(Run)
+    end.
+
+unrecorded(#{record := true} = Run) ->
+    rebar_api:info("proctor: no timings recorded, quarantined tests failed", []),
+    Run#{record := false};
+unrecorded(Run) ->
+    Run.
 
 -doc "A count and a noun, such as 1 failed test or 2 failed tests.".
 -spec plural(non_neg_integer(), string()) -> string().
@@ -350,7 +402,8 @@ format_error({timings, File, Reason}) ->
     io_lib:format("Cannot use the timings file ~ts: ~0tp", [File, Reason]);
 format_error(config) ->
     "The proctor entry in rebar.config must be a list such as "
-    "[{timings, \"proctor.timings\"}, {exclude, [bench]}], with atoms for tags.";
+    "[{timings, \"proctor.timings\"}, {exclude, [bench]}, {quarantine, [\"a_SUITE:case\"]}], "
+    "with atoms for tags and strings for quarantined tests.";
 format_error({expect, Expected, Digest}) ->
     io_lib:format(
         "The plan is ~ts but --expect says ~ts. This job sees other suites, modules, "
@@ -367,8 +420,8 @@ format_error({unreadable, Dir, Reason}) ->
     io_lib:format("Cannot read ~ts: ~0tp", [Dir, Reason]).
 
 configured(Config) when is_list(Config) ->
-    case {proplists:get_value(timings, Config, ?TIMINGS), excluded(Config)} of
-        {[Char | _] = File, {ok, _}} when is_integer(Char) -> {ok, File};
+    case {proplists:get_value(timings, Config, ?TIMINGS), excluded(Config), quarantine(Config)} of
+        {[Char | _] = File, {ok, _}, {ok, _}} when is_integer(Char) -> {ok, File};
         _ -> {error, {?MODULE, config}}
     end;
 configured(_) ->
@@ -420,6 +473,14 @@ excluded(Config) when is_list(Config) ->
 excluded(_Config) ->
     {error, {?MODULE, config}}.
 
+quarantine(Config) when is_list(Config) ->
+    case proctor_quarantine:entries(proplists:get_value(quarantine, Config, [])) of
+        {ok, Entries} -> {ok, Entries};
+        error -> {error, {?MODULE, config}}
+    end;
+quarantine(_Config) ->
+    {error, {?MODULE, config}}.
+
 given(undefined) ->
     [];
 given(Value) ->
@@ -449,6 +510,13 @@ filtered(#{only := Only, exclude := Exclude, kind := Kind}) ->
      || Exclude =/= []
     ],
     ok.
+
+held(#{quarantine := []}) ->
+    ok;
+held(#{quarantine := Quarantine}) ->
+    rebar_api:info("proctor: quarantined, run but not failing the run: ~ts", [
+        lists:join(", ", Quarantine)
+    ]).
 
 items(ct) -> "test cases";
 items(eunit) -> "modules".
@@ -557,6 +625,9 @@ named(eunit, Unit) -> Unit.
 
 dir(State) ->
     filename:join(rebar_dir:base_dir(State), "proctor").
+
+report(Kind, Suffix, State) ->
+    filename:join(dir(State), atom_to_list(Kind) ++ Suffix).
 
 noun(ct) -> "suites";
 noun(eunit) -> "modules".

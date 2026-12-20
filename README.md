@@ -132,6 +132,37 @@ text, never as commands.
 A retry hides a test that fails only now and then; naming it is what keeps it
 from being forgotten. Look at the list, and fix the tests on it.
 
+### Quarantine
+
+A test known to fail now and then can be put in quarantine until it is fixed:
+
+```erlang
+{proctor, [{quarantine, ["match_SUITE:timers/inner:tick", "cart:cart_tests:total_test/0", "lobby_SUITE"]}]}.
+```
+
+A quarantined test still runs. When the only tests that failed are
+quarantined, the run passes and proctor names them:
+
+```
+===> proctor: 1 test failed and is quarantined, so the run passes:
+  match_SUITE:timers/inner:tick
+```
+
+Any other failure fails the run, as before. The names go to
+`_build/test/proctor/ct.quarantined` (or `eunit.quarantined`), and on GitHub
+Actions each one is a warning on the run. A run that passed only for the
+quarantine records no timings.
+
+Write a test as proctor prints it. The name of a suite, an EUnit module or a
+group, such as `lobby_SUITE` or `match_SUITE:timers`, stands for every test
+under it. An EUnit test of `cart_tests` that `cart` runs can also be written
+`cart_tests:total_test/0`. With `--retries`, the tests that failed run again
+first, and the quarantine holds only those that still fail.
+
+Common Test failures are held only when rebar3's list names every test case
+Common Test counted failed and skipped, and EUnit failures only when each
+belongs to a module, as for `--retries`.
+
 ### Tags
 
 Common Test test cases can carry tags, in their info function or for the

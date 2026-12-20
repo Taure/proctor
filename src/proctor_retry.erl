@@ -16,7 +16,7 @@ test.
 -include("proctor_retry.hrl").
 
 -export([count/1, names/1, failed/1, note/3, notes/1, rerun/1]).
--export([flaky/2, unseen/3, written/3, escaped/1, format_error/1]).
+-export([flaky/2, unseen/3, written/2, escaped/1, format_error/1]).
 
 -define(LIMIT, 10).
 
@@ -100,19 +100,18 @@ unseen(Failing, Passed, Failed) ->
 flaky(First, Passed) ->
     [Test || Test <- First, lists:member(Test, Passed)].
 
--doc "Writes the flaky tests to `Kind.flaky` in `Dir`, or removes that file when there are none.".
--spec written(ct | eunit, [string()], file:filename_all()) -> ok | {error, term()}.
-written(Kind, [], Dir) ->
-    case file:delete(file(Kind, Dir)) of
+-doc "Writes test names to `File`, one per line, or removes it when there are none.".
+-spec written(file:filename_all(), [string()]) -> ok | {error, term()}.
+written(File, []) ->
+    case file:delete(File) of
         {error, enoent} -> ok;
         Deleted -> Deleted
     end;
-written(Kind, Flaky, Dir) ->
-    File = file(Kind, Dir),
+written(File, Names) ->
     maybe
         ok ?= filelib:ensure_dir(File),
         ok ?= plain(file:read_link_info(File)),
-        file:write_file(File, [[Name, $\n] || Name <- Flaky])
+        file:write_file(File, [[Name, $\n] || Name <- Names])
     end.
 
 -doc """
@@ -180,6 +179,3 @@ escape($%) -> "%25";
 escape($\r) -> "%0D";
 escape($\n) -> "%0A";
 escape(Char) -> [Char].
-
-file(Kind, Dir) ->
-    filename:join(Dir, atom_to_list(Kind) ++ ".flaky").

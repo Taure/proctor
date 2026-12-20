@@ -72,10 +72,10 @@ flaky_test() ->
 written_test() ->
     Dir = filename:dirname(scratch("ct.flaky")),
     File = filename:join(Dir, "ct.flaky"),
-    ok = proctor_retry:written(ct, [], Dir),
-    ok = proctor_retry:written(ct, ["a_SUITE:one", "a_SUITE:two"], Dir),
+    ok = proctor_retry:written(File, []),
+    ok = proctor_retry:written(File, ["a_SUITE:one", "a_SUITE:two"]),
     ?assertEqual({ok, ~"a_SUITE:one\na_SUITE:two\n"}, file:read_file(File)),
-    ok = proctor_retry:written(ct, [], Dir),
+    ok = proctor_retry:written(File, []),
     ?assertNot(filelib:is_file(File)).
 
 written_link_test() ->
@@ -83,9 +83,7 @@ written_link_test() ->
     Target = scratch("elsewhere"),
     ok = file:write_file(Target, ~"kept"),
     ok = file:make_symlink(Target, File),
-    ?assertEqual(
-        {error, not_a_file}, proctor_retry:written(eunit, ["m:t/0"], filename:dirname(File))
-    ),
+    ?assertEqual({error, not_a_file}, proctor_retry:written(File, ["m:t/0"])),
     ?assertEqual({ok, ~"kept"}, file:read_file(Target)),
     ok = file:delete(File).
 
