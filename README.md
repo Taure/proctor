@@ -330,6 +330,31 @@ or the loop's time limit gets shorter. The macros expand in the test module
 and pass no fun to another one; they work in EUnit and Common Test, and
 nest.
 
+## Virtual time
+
+A wait does not help when the test waits for time itself: a timer, a
+refill, a deadline. `proctor_clock` is a clock the test moves. The code
+under test reads time and sets timers through a clock module, `erlang` in
+production and `proctor_clock` in tests, which has the same functions:
+
+```erlang
+%% code under test
+Now = (clock()):monotonic_time(millisecond),
+_ = (clock()):send_after(1000, self(), tick),
+
+%% test
+ok = application:set_env(my_app, clock, proctor_clock),
+ok = proctor_clock:start(),
+ok = proctor_clock:advance(1000),
+```
+
+The clock belongs to the test process and the processes it starts; tests
+that run at the same time each have their own. `advance/1` fires due timers
+in order and waits for the processes on the clock to handle each one.
+`receive ... after`, `timer:sleep/1` and gen_server and gen_statem timeouts
+stay on real time. [Virtual time](docs/virtual-time.md) has the details,
+the limits and what OTP would need to make time virtual for unchanged code.
+
 ## How it splits
 
 - A unit is a Common Test suite or an EUnit module. A source module and its
