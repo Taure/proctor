@@ -429,6 +429,56 @@ plans and a suite can be skipped. The same happens when the shard count in
 the matrix is not the same in every job. `--expect` turns both into a failed
 job.
 
+## Doc examples
+
+```
+rebar3 proctor doctest
+```
+
+runs the shell sessions in the `-moduledoc` and `-doc` text of every module
+of the project, and in its Markdown docs, with OTP's `ct_doctest`, and fails
+when one of them no longer holds:
+
+````erlang
+-doc """
+Doubles.
+
+```erlang
+1> cart:total(2).
+4
+```
+""".
+````
+
+```
+===> proctor: doc examples: 12 passed (31 blocks), 40 without examples, 0 failed
+```
+
+Only code blocks that start at a `1>` prompt run; the
+[`ct_doctest`](https://www.erlang.org/doc/apps/common_test/ct_doctest.html)
+documentation has the rules. A failure prints what `ct_doctest` printed for
+that module or file. The Markdown files are the `extras` of the `ex_doc`
+configuration, or `README.md` without one. In `rebar.config`:
+
+```erlang
+{proctor, [
+    {doctest_files, ["README.md", "guides/usage.md"]},
+    {doctest_skip, [my_db, "guides/cluster.md"]}
+]}.
+```
+
+To run them as part of Common Test instead, with proctor as a test
+dependency:
+
+```erlang
+all() -> [doctests].
+
+doctests(_Config) -> proctor_doctest:app(my_app).
+```
+
+`ct_doctest` came with OTP 29. On OTP 28 the command fails and
+`proctor_doctest:app/1` returns `{skip, Reason}`.
+
 ## Limits
 
 - The smallest piece is a whole suite or module. One suite that takes half of

@@ -51,7 +51,9 @@
     eunit_record/1,
     eunit_failed/1,
     eunit_unplanned/1,
-    eunit_refused/1
+    eunit_refused/1,
+    doctest_passed/1,
+    doctest_failed/1
 ]).
 
 % Each test case drives a rebar3 of its own. Run in batches, so that a few
@@ -107,7 +109,9 @@ groups() ->
         eunit_record,
         eunit_failed,
         eunit_unplanned,
-        eunit_refused
+        eunit_refused,
+        doctest_passed,
+        doctest_failed
     ]).
 
 batches(_Index, []) ->
@@ -1012,6 +1016,33 @@ eunit_record(Config) ->
     {ok, Kept} = proctor_timings:load(File),
     ?assertEqual(lists:sort(maps:keys(Timings)), lists:sort(maps:keys(Kept))).
 
+doctest_passed(Config) ->
+    case proctor_doctest:available() of
+        false ->
+            {skip, "ct_doctest needs OTP 29"};
+        true ->
+            {0, Output} = proctor(dir(Config), ["doctest"]),
+            ?assertNotEqual(
+                nomatch,
+                string:find(
+                    Output,
+                    "doc examples: 2 passed (2 blocks), 1 without examples, 0 failed"
+                )
+            )
+    end.
+
+doctest_failed(Config) ->
+    case proctor_doctest:available() of
+        false ->
+            {skip, "ct_doctest needs OTP 29"};
+        true ->
+            Dir = dir(Config),
+            ok = write(Dir, #{"README.md" => readme("5")}),
+            {1, Output} = proctor(Dir, ["doctest"]),
+            ?assertNotEqual(nomatch, string:find(Output, "doc examples failed: README.md")),
+            ?assertNotEqual(nomatch, string:find(Output, "1 failed"))
+    end.
+
 eunit_failed(Config) ->
     Dir = dir(Config),
     ok = file:write_file(
@@ -1235,6 +1266,25 @@ project(Case) when
                 | Broken
             ])
     };
+project(Case) when Case =:= doctest_passed; Case =:= doctest_failed ->
+    (base())#{
+        "src/cart.erl" => [
+            ~"-module(cart).\n-export([total/1]).\n",
+            ~""""
+            -doc """
+            Doubles.
+
+            ```
+            1> cart:total(2).
+            4
+            ```
+            """.
+            """",
+            ~"\ntotal(X) -> X * 2.\n"
+        ],
+        "src/plain.erl" => ~"-module(plain).\n-export([one/0]).\none() -> 1.\n",
+        "README.md" => readme("2")
+    };
 project(ct_skipped) ->
     (base())#{
         "test/a_SUITE.erl" => suite("a_SUITE", "ok"),
@@ -1385,6 +1435,9 @@ project(_Case) ->
         "test/d_SUITE.erl" => suite("d_SUITE", "8 = cart:total(4)"),
         "test/helper.erl" => ~"-module(helper).\n-export([four/0]).\nfour() -> 4.\n"
     }.
+
+readme(Result) ->
+    ["# shop\n\n```erlang\n1> 1 + 1.\n", Result, "\n```\n"].
 
 base() ->
     #{
