@@ -29,6 +29,13 @@ runs into shards of about equal run time, one shard for each CI job.
 - `include/wait.hrl`: `?wait_until` and `?wait_match` for tests. Macros
   only, no module: a project that includes it needs proctor as a test
   dependency but calls none of its code.
+- `proctor_clock`, `proctor_clock_keeper`: a virtual clock for tests with
+  the time and timer functions of `erlang`, so code under test takes a clock
+  module (`erlang` in production). A clock belongs to the process that
+  started it and is found through `'$callers'`, `'$ancestors'`, `join/1` and
+  the parent chain; the keeper owns the `proctor_clock` ETS table and drops a
+  clock when its owner exits. Limits and the OTP proposal are in
+  `docs/virtual-time.md`.
 - `proctor_prv_merge`: `rebar3 proctor merge`, which joins the timings files
   that shard jobs recorded. The rule itself is `proctor_timings:combine/2`.
 
@@ -102,8 +109,8 @@ runs into shards of about equal run time, one shard for each CI job.
 
 ## Roadmap
 
-Sharding, random order, tags, retries with flaky marking and a quarantine list
-are in. Planned: coverage-based test selection.
+Sharding, random order, tags, retries with flaky marking, a quarantine list
+and a virtual clock are in. Planned: coverage-based test selection.
 
 ## Releases
 
