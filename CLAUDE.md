@@ -31,6 +31,13 @@ runs into shards of about equal run time, one shard for each CI job.
   dependency but calls none of its code.
 - `proctor_prv_merge`: `rebar3 proctor merge`, which joins the timings files
   that shard jobs recorded. The rule itself is `proctor_timings:combine/2`.
+- `proctor_doctest`, `proctor_doctest_io`, `proctor_prv_doctest`:
+  `rebar3 proctor doctest` and `proctor_doctest:app/1` for CT. A thin layer
+  over OTP 29's `ct_doctest`: each module or file runs in its own process
+  under a collecting group leader, verbose, so the output is shown only for
+  failures and the passed blocks can be counted. Parsing and running stay
+  `ct_doctest`'s. The provider's deps are `[{default, compile}]`, since it
+  runs the project's code in rebar3's own VM.
 
 ## Rules
 
