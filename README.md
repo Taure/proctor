@@ -458,7 +458,9 @@ Only code blocks that start at a `1>` prompt run; the
 [`ct_doctest`](https://www.erlang.org/doc/apps/common_test/ct_doctest.html)
 documentation has the rules. A failure prints what `ct_doctest` printed for
 that module or file. The Markdown files are the `extras` of the `ex_doc`
-configuration, or `README.md` without one. In `rebar.config`:
+configuration, or `README.md` without one. Inline HTML in them, such as a
+centred logo or `<details>`, is read past; `ct_doctest` on its own stops at
+it. In `rebar.config`:
 
 ```erlang
 {proctor, [

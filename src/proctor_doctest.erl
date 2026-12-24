@@ -27,7 +27,7 @@ On OTP 28, which has no `ct_doctest`, `app/1,2` and `files/1,2` return
 `{skip, Reason}`, which Common Test reports as a skipped test case.
 """.
 
--export([app/1, app/2, files/1, files/2, run/2, summary/1, available/0]).
+-export([app/1, app/2, files/1, files/2, run/2, summary/1, available/0, markdown/1]).
 
 -export_type([unit/0, outcome/0, options/0]).
 
@@ -157,7 +157,38 @@ outcome(Unit, Timeout) ->
 examples({module, Module}) ->
     attempt(fun() -> ct_doctest:module(Module, [{verbose, true}]) end);
 examples({file, File}) ->
-    attempt(fun() -> ct_doctest:file(File, [{verbose, true}]) end).
+    attempt(fun() ->
+        ct_doctest:file(File, [{verbose, true}, {parser, fun ?MODULE:markdown/1}])
+    end).
+
+-doc """
+The Erlang code blocks in Markdown text, the parser `files/1,2` gives
+`ct_doctest`.
+
+`ct_doctest`'s own parser stops at inline HTML such as `<p align="center">`;
+this one reads past it, so a README with HTML still has its examples run.
+""".
+-spec markdown(unicode:unicode_binary()) -> [unicode:unicode_binary()].
+markdown(Text) ->
+    code_blocks(shell_docs_markdown:parse_md(Text, #{allow_html => true})).
+
+code_blocks(Ast) when is_list(Ast) ->
+    lists:append([code_blocks(Item) || Item <- Ast]);
+code_blocks({pre, [], [{code, Attrs, [Code]}]}) when is_binary(Code) ->
+    case lists:member(~"language-erlang", classes(Attrs)) of
+        true -> [Code];
+        false -> []
+    end;
+code_blocks({_Tag, _Attrs, Content}) ->
+    code_blocks(Content);
+code_blocks(_Other) ->
+    [].
+
+classes(Attrs) ->
+    case proplists:get_value(class, Attrs, ~"language-erlang") of
+        Class when is_binary(Class) -> string:split(Class, ~" ", all);
+        _ -> []
+    end.
 
 attempt(Run) ->
     try Run() of
