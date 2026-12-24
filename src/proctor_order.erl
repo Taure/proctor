@@ -20,9 +20,21 @@ suites.
 -define(RANGE, 4294967296).
 -define(PICKED, 999999).
 
+-doc "A seed: a whole number.".
 -type seed() :: non_neg_integer().
 
--doc "Reads a seed as given on a command line: a whole number, or `random`.".
+-doc """
+Reads a seed as given on a command line: a whole number, or `random`.
+
+```erlang
+1> proctor_order:seed("42").
+{ok,42}
+2> proctor_order:seed("random").
+{ok,random}
+3> proctor_order:seed("-1").
+error
+```
+""".
 -spec seed(string()) -> {ok, seed() | random} | error.
 seed("random") ->
     {ok, random};
@@ -37,7 +49,16 @@ seed(Value) ->
 pick() ->
     rand:uniform(?PICKED).
 
--doc "The items in the order that the seed gives them within the scope.".
+-doc """
+The items in the order that the seed gives them within the scope.
+
+```erlang
+1> proctor_order:shuffle([a, b, c, d], 42, suite).
+[a,c,d,b]
+2> proctor_order:shuffle([a, c, d], 42, suite).
+[a,c,d]
+```
+""".
 -spec shuffle([Item], seed(), term()) -> [Item].
 shuffle(Items, Seed, Scope) ->
     keyed([{Item, Item} || Item <- Items], Seed, Scope).

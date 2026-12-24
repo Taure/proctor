@@ -123,6 +123,7 @@ own.
 escaped(Name) ->
     lists:append([escape(Char) || Char <- Name]).
 
+-doc false.
 -spec format_error(term()) -> iolist().
 format_error({failed_on_retry, Names}) when is_list(Names) ->
     io_lib:format(

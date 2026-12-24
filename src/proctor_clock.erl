@@ -79,6 +79,7 @@ without changes to the code under test.
 
 -define(TABLE, proctor_clock).
 
+-doc "Where a timer message goes: a pid or a registered name.".
 -type dest() :: pid() | atom().
 
 -doc """

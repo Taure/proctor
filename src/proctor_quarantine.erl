@@ -13,7 +13,16 @@ runs; when it fails, it is named, and the run fails only for the other tests.
 
 -export([entries/1, covered/3, held/3]).
 
--doc "Reads the quarantine list of a `proctor` entry, or `error` when it is not a list of names.".
+-doc """
+Reads the quarantine list of a `proctor` entry, or `error` when it is not a list of names.
+
+```erlang
+1> proctor_quarantine:entries(["shop_SUITE:pay", "cart_SUITE", "cart_SUITE"]).
+{ok,["cart_SUITE","shop_SUITE:pay"]}
+2> proctor_quarantine:entries([cart_SUITE]).
+error
+```
+""".
 -spec entries(term()) -> {ok, [string()]} | error.
 entries(Entries) when is_list(Entries) ->
     case [Name || {ok, Name} <- [name(Entry) || Entry <- Entries]] of
@@ -27,6 +36,14 @@ entries(_Entries) ->
 Whether the list holds a test, given by its name. An EUnit test run under a
 module of another name, such as `cart:cart_tests:total_test/0`, is also held
 by the name without that module.
+
+```erlang
+1> proctor_quarantine:covered(ct, ["cart_SUITE"], "cart_SUITE:fast/totals:sum").
+true
+2> proctor_quarantine:covered(eunit, ["cart_tests:total_test"],
+                              "cart:cart_tests:total_test/0").
+true
+```
 """.
 -spec covered(proctor_timings:kind(), [string()], string()) -> boolean().
 covered(ct, Entries, Name) ->
@@ -36,7 +53,16 @@ covered(eunit, Entries, Name) ->
     Names = [Plain | qualified(string:split(Plain, ":"))],
     lists:any(fun(Entry) -> lists:any(fun(Test) -> under(Entry, Test) end, Names) end, Entries).
 
--doc "The failed tests, when the list holds each of them, or `none`.".
+-doc """
+The failed tests, when the list holds each of them, or `none`.
+
+```erlang
+1> proctor_quarantine:held(ct, ["cart_SUITE"], ["cart_SUITE:sum"]).
+{ok,["cart_SUITE:sum"]}
+2> proctor_quarantine:held(ct, ["cart_SUITE"], ["cart_SUITE:sum", "shop_SUITE:pay"]).
+none
+```
+""".
 -spec held(proctor_timings:kind(), [string()], [string()]) -> {ok, [string()]} | none.
 held(_Kind, _Entries, []) ->
     none;

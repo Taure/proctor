@@ -12,8 +12,6 @@ module is `erlang` in production, so production code needs no dependency on
 proctor:
 
 ```erlang
--module(my_limiter).
-
 clock() -> application:get_env(my_app, clock, erlang).
 
 allow(Bucket) ->

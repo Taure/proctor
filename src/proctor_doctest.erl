@@ -31,8 +31,17 @@ On OTP 28, which has no `ct_doctest`, `app/1,2` and `files/1,2` return
 
 -export_type([unit/0, outcome/0, options/0]).
 
+-doc "A module, or a Markdown file.".
 -type unit() :: {module, module()} | {file, file:filename_all()}.
+-doc """
+What running a unit gave: `{passed, Examples}`, `none` when it has no
+examples, or `{failed, Output}` with what `ct_doctest` printed.
+""".
 -type outcome() :: {passed, non_neg_integer()} | none | {failed, unicode:chardata()}.
+-doc """
+`skip` leaves modules or files out; `timeout` limits each one, 60 seconds by
+default.
+""".
 -type options() :: #{skip => [module() | file:filename_all()], timeout => timeout()}.
 
 -define(TIMEOUT, 60000).
