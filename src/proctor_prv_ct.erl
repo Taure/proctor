@@ -7,7 +7,6 @@
 
 -spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
-    Ct = providers:get_provider(ct, rebar_state:providers(State)),
     Provider = providers:create([
         {name, ct},
         {namespace, proctor},
@@ -20,7 +19,9 @@ init(State) ->
         {desc,
             "Splits the Common Test suites into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 ct as well."},
-        {opts, proctor_run:options("suite") ++ proctor_run:tag_options() ++ providers:opts(Ct)}
+        {opts,
+            proctor_run:options("suite") ++ proctor_run:tag_options() ++
+                proctor_run:builtin_opts(ct, State)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 
