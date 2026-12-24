@@ -6,6 +6,7 @@
 -export([quarantined/3]).
 -export([covered/2, merged/3]).
 -export([format_error/1]).
+-export([builtin_opts/2]).
 
 -export_type([run/0, scope/0, state/0]).
 
@@ -631,3 +632,20 @@ report(Kind, Suffix, State) ->
 
 noun(ct) -> "suites";
 noun(eunit) -> "modules".
+
+-spec builtin_opts(ct | eunit, state()) -> [term()].
+builtin_opts(Name, State) ->
+    providers:opts(builtin(Name, State)).
+
+%% A global plugin is set up before rebar3 adds its own providers.
+builtin(Name, State) ->
+    case providers:get_provider(Name, rebar_state:providers(State)) of
+        not_found ->
+            {ok, Built} = init(Name, State),
+            providers:get_provider(Name, rebar_state:providers(Built));
+        Provider ->
+            Provider
+    end.
+
+init(ct, State) -> rebar_prv_common_test:init(State);
+init(eunit, State) -> rebar_prv_eunit:init(State).

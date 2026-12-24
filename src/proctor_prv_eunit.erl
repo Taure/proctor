@@ -8,7 +8,6 @@
 
 -spec init(proctor_run:state()) -> {ok, proctor_run:state()}.
 init(State) ->
-    EUnit = providers:get_provider(eunit, rebar_state:providers(State)),
     Provider = providers:create([
         {name, eunit},
         {namespace, proctor},
@@ -21,7 +20,9 @@ init(State) ->
         {desc,
             "Splits the EUnit modules into shards of about equal run time "
             "and runs one of them. Takes the options of rebar3 eunit as well."},
-        {opts, proctor_run:options("module") ++ proctor_run:tag_options() ++ providers:opts(EUnit)}
+        {opts,
+            proctor_run:options("module") ++ proctor_run:tag_options() ++
+                proctor_run:builtin_opts(eunit, State)}
     ]),
     {ok, rebar_state:add_provider(State, Provider)}.
 

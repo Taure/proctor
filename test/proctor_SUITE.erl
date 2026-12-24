@@ -53,7 +53,8 @@
     eunit_unplanned/1,
     eunit_refused/1,
     doctest_passed/1,
-    doctest_failed/1
+    doctest_failed/1,
+    doctest_global/1
 ]).
 
 % Each test case drives a rebar3 of its own. Run in batches, so that a few
@@ -111,7 +112,8 @@ groups() ->
         eunit_unplanned,
         eunit_refused,
         doctest_passed,
-        doctest_failed
+        doctest_failed,
+        doctest_global
     ]).
 
 batches(_Index, []) ->
@@ -1043,6 +1045,35 @@ doctest_failed(Config) ->
             ?assertNotEqual(nomatch, string:find(Output, "1 failed"))
     end.
 
+%% A global plugin is set up before rebar3 adds its own ct and eunit
+%% providers, so proctor cannot take their options from the state then.
+doctest_global(Config) ->
+    case proctor_doctest:available() of
+        false ->
+            {skip, "ct_doctest needs OTP 29"};
+        true ->
+            Dir = dir(Config),
+            Repo = filename:join(private(Config), "doctest_global_proctor"),
+            ok = file:rename(filename:join(Dir, "_checkouts/proctor"), Repo),
+            [{0, _} = git(Repo, Args) || Args <- [["init", "-q", "-b", "main"], ["add", "."]]],
+            {0, _} = git(Repo, [
+                "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "p"
+            ]),
+            Global = filename:join(Dir, "global"),
+            ok = write(Global, #{
+                ".config/rebar3/rebar.config" => io_lib:format(
+                    "{plugins, [{proctor, {git, \"file://~ts\", {branch, \"main\"}}}]}.~n", [Repo]
+                )
+            }),
+            ok = write(Dir, #{"rebar.config" => ~"{erl_opts, [debug_info]}.\n{deps, []}.\n"}),
+            Env = [
+                {"REBAR_GLOBAL_CONFIG_DIR", Global},
+                {"REBAR_CACHE_DIR", filename:join(Dir, "cache")}
+            ],
+            {0, Output} = rebar3(Dir, ["proctor", "doctest"], Env),
+            ?assertNotEqual(nomatch, string:find(Output, "2 passed (2 blocks)"))
+    end.
+
 eunit_failed(Config) ->
     Dir = dir(Config),
     ok = file:write_file(
@@ -1266,7 +1297,7 @@ project(Case) when
                 | Broken
             ])
     };
-project(Case) when Case =:= doctest_passed; Case =:= doctest_failed ->
+project(Case) when Case =:= doctest_passed; Case =:= doctest_failed; Case =:= doctest_global ->
     (base())#{
         "src/cart.erl" => [
             ~"-module(cart).\n-export([total/1]).\n",
@@ -1610,15 +1641,25 @@ proctor(Dir, Args) ->
     rebar3(Dir, ["proctor" | Args]).
 
 rebar3(Dir, Args) ->
-    Port = open_port({spawn_executable, os:find_executable("rebar3")}, [
+    rebar3(Dir, Args, []).
+
+rebar3(Dir, Args, Env) ->
+    run("rebar3", Dir, Args, Env).
+
+git(Dir, Args) ->
+    run("git", Dir, Args, []).
+
+run(Program, Dir, Args, Env) ->
+    Port = open_port({spawn_executable, os:find_executable(Program)}, [
         {cd, Dir},
         {args, Args},
+        {env, Env},
         exit_status,
         stderr_to_stdout,
         binary
     ]),
     {Status, Output} = collect(Port, []),
-    ct:log("rebar3 ~ts -> ~b~n~ts", [lists:join(" ", Args), Status, Output]),
+    ct:log("~ts ~ts -> ~b~n~ts", [Program, lists:join(" ", Args), Status, Output]),
     {Status, Output}.
 
 collect(Port, Output) ->
