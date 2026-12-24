@@ -97,7 +97,7 @@ files(Config, State) ->
      || File <- Named,
         is_list(File) orelse is_binary(File),
         Path <- [filename:join(Shown ++ [File])],
-        filename:extension(Path) =:= ".md",
+        string:equal(filename:extension(Path), ".md"),
         filelib:is_regular(Path)
     ].
 
