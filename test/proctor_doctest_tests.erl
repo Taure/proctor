@@ -14,6 +14,8 @@ doctest_test_() ->
                 {"a slow example times out", fun slow/0},
                 {"skip leaves a unit out", fun skip/0},
                 {"a Markdown file runs", fun file/0},
+                {"inline HTML does not stop a Markdown file", fun html/0},
+                {"markdown/1 keeps only Erlang blocks", fun blocks/0},
                 {"summary counts the outcomes", fun summary/0},
                 {"app/1 raises with the failed units", fun app/0},
                 {"proctor's own doc examples hold", fun own/0}
@@ -64,6 +66,20 @@ file() ->
     ?assertEqual(ok, proctor_doctest:files([File])),
     ok = file:write_file(File, ~"```erlang\n1> 1 + 2.\n4\n```\n"),
     ?assertError({doctest_failed, [{file, File}]}, proctor_doctest:files([File])).
+
+html() ->
+    File = filename:join(dir(), "html.md"),
+    Head =
+        ~"<p align=\"center\">\n  <img src=\"logo.png\">\n</p>\n\n<details>\n<summary>More</summary>\n\ntext\n\n</details>\n\n",
+    ok = file:write_file(File, [Head, ~"```erlang\n1> 1 + 2.\n3\n```\n"]),
+    ?assertEqual([{{file, File}, {passed, 1}}], proctor_doctest:run([{file, File}], #{})),
+    ok = file:write_file(File, [Head, ~"```erlang\n1> 1 + 2.\n4\n```\n"]),
+    ?assertError({doctest_failed, [{file, File}]}, proctor_doctest:files([File])).
+
+blocks() ->
+    Text =
+        ~"<p>x</p>\n\n```erlang\n1> ok.\nok\n```\n\n```shell\nrebar3 ct\n```\n\n```\n1> a.\na\n```\n",
+    ?assertEqual([~"1> ok.\nok\n", ~"1> a.\na\n"], proctor_doctest:markdown(Text)).
 
 summary() ->
     Results = proctor_doctest:run(
