@@ -54,7 +54,8 @@
     eunit_refused/1,
     doctest_passed/1,
     doctest_failed/1,
-    doctest_global/1
+    doctest_global/1,
+    doctest_extras/1
 ]).
 
 % Each test case drives a rebar3 of its own. Run in batches, so that a few
@@ -113,7 +114,8 @@ groups() ->
         eunit_refused,
         doctest_passed,
         doctest_failed,
-        doctest_global
+        doctest_global,
+        doctest_extras
     ]).
 
 batches(_Index, []) ->
@@ -1033,6 +1035,22 @@ doctest_passed(Config) ->
             )
     end.
 
+%% ex_doc extras are often binaries, which filename:extension/1 answers
+%% with a binary.
+doctest_extras(Config) ->
+    case proctor_doctest:available() of
+        false ->
+            {skip, "ct_doctest needs OTP 29"};
+        true ->
+            Dir = dir(Config),
+            ok = write(Dir, #{
+                "rebar.config" => [config(), ~"{ex_doc, [{extras, [<<\"README.md\">>]}]}.\n"],
+                "README.md" => readme("5")
+            }),
+            {1, Output} = proctor(Dir, ["doctest"]),
+            ?assertNotEqual(nomatch, string:find(Output, "doc examples failed: README.md"))
+    end.
+
 doctest_failed(Config) ->
     case proctor_doctest:available() of
         false ->
@@ -1297,7 +1315,12 @@ project(Case) when
                 | Broken
             ])
     };
-project(Case) when Case =:= doctest_passed; Case =:= doctest_failed; Case =:= doctest_global ->
+project(Case) when
+    Case =:= doctest_passed;
+    Case =:= doctest_failed;
+    Case =:= doctest_global;
+    Case =:= doctest_extras
+->
     (base())#{
         "src/cart.erl" => [
             ~"-module(cart).\n-export([total/1]).\n",
