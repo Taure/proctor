@@ -20,6 +20,7 @@ tags asked for.
 
 -export_type([tags/0]).
 
+-doc "The tags of a module, or `malformed` when its `tags` attribute could not be read.".
 -type tags() :: [string()] | malformed.
 
 -doc "The tags in the `tags` attributes of a source file. A file that cannot be read has none.".
@@ -30,7 +31,16 @@ read(File) ->
         {error, _} -> []
     end.
 
--doc "The tags of modules that run as one: `malformed` when one of them is.".
+-doc """
+The tags of modules that run as one: `malformed` when one of them is.
+
+```erlang
+1> proctor_tags:joined([["db"], ["slow", "db"]]).
+["db","slow"]
+2> proctor_tags:joined([["db"], malformed]).
+malformed
+```
+""".
 -spec joined([tags()]) -> tags().
 joined([]) ->
     [];
@@ -45,6 +55,13 @@ joined([Tags | Rest]) ->
 -doc """
 Whether a module with these tags runs: it has one of the tags in `Only`, or
 `Only` is empty, and none of those in `Exclude`.
+
+```erlang
+1> proctor_tags:runs(["db", "slow"], ["db"], ["slow"]).
+false
+2> proctor_tags:runs(["db"], [], ["slow"]).
+true
+```
 """.
 -spec runs(tags(), [string()], [string()]) -> boolean().
 runs(malformed, _Only, _Exclude) ->

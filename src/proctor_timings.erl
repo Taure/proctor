@@ -16,8 +16,14 @@ to be committed, so that every job of a commit splits by the same numbers.
 
 -export_type([kind/0, timings/0, detail/0]).
 
+-doc "The runner a timing belongs to.".
 -type kind() :: ct | eunit.
+-doc "The run time in milliseconds of each unit of each kind.".
 -type timings() :: #{{kind(), proctor_plan:unit()} => non_neg_integer()}.
+-doc """
+For each unit of each kind: the run time, the time inside its tests, both in
+milliseconds, and the number of tests.
+""".
 -type detail() :: #{
     {kind(), proctor_plan:unit()} =>
         {Wall :: non_neg_integer(), Inside :: non_neg_integer(), Tests :: non_neg_integer()}
@@ -144,7 +150,14 @@ clear(File) ->
     ],
     ok.
 
--doc "The timings of one kind, keyed by unit.".
+-doc """
+The timings of one kind, keyed by unit.
+
+```erlang
+1> proctor_timings:known(ct, #{{ct, "a_SUITE"} => 900, {eunit, "cart"} => 20}).
+#{"a_SUITE" => 900}
+```
+""".
 -spec known(kind(), timings()) -> #{proctor_plan:unit() => non_neg_integer()}.
 known(Kind, Timings) ->
     #{Unit => Millis || {Found, Unit} := Millis <- Timings, Found =:= Kind}.
@@ -154,6 +167,13 @@ Brings the timings of one kind up to date.
 
 Units of that kind that are not in `Units` are dropped, measured ones replace
 what was there, and the other kind is left alone.
+
+```erlang
+1> Timings = #{{ct, "a_SUITE"} => 900, {ct, "old_SUITE"} => 50,
+               {eunit, "cart"} => 20}.
+2> proctor_timings:merge(ct, ["a_SUITE", "b_SUITE"], #{"b_SUITE" => 300}, Timings).
+#{{ct,"a_SUITE"} => 900,{ct,"b_SUITE"} => 300,{eunit,"cart"} => 20}
+```
 """.
 -spec merge(kind(), [proctor_plan:unit()], #{proctor_plan:unit() => non_neg_integer()}, timings()) ->
     timings().
@@ -172,6 +192,15 @@ Joins timings files that separate jobs recorded from the same `Base`.
 A timing that a job changed or added wins over the one in `Base`, and the
 last job in the list wins when two of them changed the same unit. A unit that
 a job dropped is dropped, unless another job measured it.
+
+```erlang
+1> Base = #{{ct, "a_SUITE"} => 900, {ct, "b_SUITE"} => 100}.
+2> proctor_timings:combine(Base, [
+       #{{ct, "a_SUITE"} => 800, {ct, "b_SUITE"} => 100},
+       #{{ct, "a_SUITE"} => 900}
+   ]).
+#{{ct,"a_SUITE"} => 800}
+```
 """.
 -spec combine(timings(), [timings()]) -> timings().
 combine(Base, Recorded) ->

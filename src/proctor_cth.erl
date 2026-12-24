@@ -59,6 +59,7 @@ time of 0 to `File`.
     exclude := [string()]
 }.
 
+-doc "A tag for `only` and `exclude`, as an atom or a string.".
 -type tag() :: atom() | string().
 
 -define(SETTING, {?MODULE, setting}).
